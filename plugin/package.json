@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-deep-connect",
-  "version": "4.3.0",
+  "version": "5.0.0",
   "private": true,
-  "description": "Deep Connect Pro for the DeepSeek Harness Web UI: one click creates a relay station, other devices join with the invite link, and peers share conversations, task boards and full bodies through an end-to-end encrypted relay that only sees a hashed channel and ciphertext.",
+  "description": "Deep Connect Pro for the DeepSeek Harness Web UI: same-account devices discover each other automatically, share conversations, tasks and up to 1 GB of memory, and can assist or command each other through an end-to-end encrypted relay that only sees a hashed channel and ciphertext.",
   "type": "module",
   "exports": {
     ".": "./index.js",

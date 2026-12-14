@@ -22,7 +22,7 @@
  *
  * @module dsh-deep-connect/store
  */
-import { access, mkdir, readFile, rename, writeFile, rm } from 'node:fs/promises';
+import { access, mkdir, readFile, rename, writeFile, rm, stat, readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -30,6 +30,8 @@ import { randomUUID } from 'node:crypto';
 const DOC_VERSION = 1;
 /** Cap on the offline outbox, so a long relay outage cannot grow without bound. */
 const OUTBOX_LIMIT = 400;
+/** V5 shared-memory space: 1 GiB of cached peer conversations per device. */
+export const MEMORY_LIMIT_BYTES = 1024 * 1024 * 1024;
 
 /** Read one JSON file, answering `undefined` for absent or damaged content. */
 async function readJson(path) {
@@ -71,6 +73,8 @@ export class DeepConnectStore {
     this.maxIndexSessions = Math.max(1, Number(options.maxIndexSessions ?? 300));
     this.defaultName = String(options.defaultName ?? '');
     this.log = options.log ?? (() => {});
+    /** V5: how much room cached peer conversations may take (default 1 GiB). */
+    this.memoryLimitBytes = Math.max(64 * 1024 * 1024, Number(options.memoryLimitBytes ?? MEMORY_LIMIT_BYTES));
     /** Serializes read-modify-write cycles so two flushes cannot interleave. */
     this.queue = Promise.resolve();
     this.loaded = false;
@@ -80,6 +84,8 @@ export class DeepConnectStore {
     this.outbox = [];
     /** deviceId -> index document, held in memory after the first load. */
     this.indices = new Map();
+    /** `deviceId\u0000sessionId` -> { path, bytes, mtimeMs, deviceId, sessionId } for the quota. */
+    this.historyMeta = new Map();
   }
 
   /** Run one mutation on the serialized chain. */
@@ -116,6 +122,54 @@ export class DeepConnectStore {
       this.identity = { ...this.identity, name: this.defaultName };
       await writeJson(this.identityPath, this.identity);
     }
+    await this.#scanHistory();
+  }
+
+  /** Rebuild the cached-history byte map from disk (once per load). */
+  async #scanHistory() {
+    this.historyMeta.clear();
+    const devices = await readdir(this.remoteDir, { withFileTypes: true }).catch(() => []);
+    for (const device of devices) {
+      if (!device.isDirectory()) continue;
+      const deviceId = decodeURIComponent(device.name);
+      const directory = join(this.remoteDir, device.name);
+      const files = await readdir(directory, { withFileTypes: true }).catch(() => []);
+      for (const file of files) {
+        if (!file.isFile() || !file.name.endsWith('.json')) continue;
+        const path = join(directory, file.name);
+        const info = await stat(path).catch(() => undefined);
+        if (info === undefined) continue;
+        const sessionId = decodeURIComponent(file.name.slice(0, -5));
+        this.historyMeta.set(`${deviceId}\u0000${sessionId}`, {
+          path,
+          bytes: info.size,
+          mtimeMs: info.mtimeMs,
+          deviceId,
+          sessionId,
+        });
+      }
+    }
+  }
+
+  /** Sum of cached conversation copies, for the panel and the quota. */
+  memoryUsage() {
+    let bytes = 0;
+    for (const entry of this.historyMeta.values()) bytes += entry.bytes;
+    return { bytes, limitBytes: this.memoryLimitBytes, sessions: this.historyMeta.size };
+  }
+
+  /** Drop the least-recently-written cached conversations until the quota fits. */
+  async #pruneMemory() {
+    let bytes = 0;
+    for (const entry of this.historyMeta.values()) bytes += entry.bytes;
+    if (bytes <= this.memoryLimitBytes) return;
+    const oldestFirst = [...this.historyMeta.entries()].sort((a, b) => a[1].mtimeMs - b[1].mtimeMs);
+    for (const [key, entry] of oldestFirst) {
+      if (bytes <= this.memoryLimitBytes || this.historyMeta.size <= 1) break;
+      await rm(entry.path, { force: true }).catch(() => undefined);
+      this.historyMeta.delete(key);
+      bytes -= entry.bytes;
+    }
   }
 
   /* ------------------------------- config ------------------------------- */
@@ -132,6 +186,11 @@ export class DeepConnectStore {
       shareMemory: this.config.shareMemory !== false,
       mobileEnabled: this.config.mobileEnabled === true,
       mobileToken: String(this.config.mobileToken ?? ''),
+      // V5: same-account discovery is the default; manual stations stay as a
+      // fallback for deployments that pin a relay in the Loader row.
+      autoAccount: this.config.autoAccount !== false,
+      discoveryUrl: String(this.config.discoveryUrl ?? ''),
+      allowRemote: this.config.allowRemote !== false,
       indexIntervalMs: Math.max(5000, Number(this.config.indexIntervalMs ?? 15000)),
       historyLimitEvents: Math.max(200, Number(this.config.historyLimitEvents ?? 20000)),
       // v3 station fields. `stationRole` is 'host' when this machine generated
@@ -148,10 +207,10 @@ export class DeepConnectStore {
   async setConfig(patch) {
     return this.#serial(async () => {
       const next = { ...this.config };
-      for (const key of ['relayUrl', 'token', 'secret', 'deviceName', 'stationUrl', 'stationToken', 'stationRole', 'latestVersion']) {
+      for (const key of ['relayUrl', 'token', 'secret', 'deviceName', 'stationUrl', 'stationToken', 'stationRole', 'latestVersion', 'discoveryUrl']) {
         if (patch[key] !== undefined) next[key] = String(patch[key]);
       }
-      for (const key of ['autoConnect', 'autoIndex', 'shareMemory', 'mobileEnabled']) {
+      for (const key of ['autoConnect', 'autoIndex', 'shareMemory', 'mobileEnabled', 'autoAccount', 'allowRemote']) {
         if (patch[key] !== undefined) next[key] = patch[key] === true;
       }
       if (patch.mobileToken !== undefined) next.mobileToken = String(patch.mobileToken);
@@ -185,8 +244,22 @@ export class DeepConnectStore {
       deviceId: typeof this.identity.deviceId === 'string' ? this.identity.deviceId : 'dev-pending',
       name: typeof this.identity.name === 'string' ? this.identity.name : '',
       createdAt: Number(this.identity.createdAt ?? 0),
+      model: typeof this.identity.model === 'string' ? this.identity.model : '',
+      platform: typeof this.identity.platform === 'string' ? this.identity.platform : '',
       ready: this.loaded === true && typeof this.identity.deviceId === 'string',
     };
+  }
+
+  /** Persist the detected hardware model / platform on the identity. */
+  async setIdentityProfile({ model, platform: system } = {}) {
+    return this.#serial(async () => {
+      const next = { ...this.identity };
+      if (typeof model === 'string' && model !== '') next.model = model;
+      if (typeof system === 'string' && system !== '') next.platform = system;
+      if (next.model === this.identity.model && next.platform === this.identity.platform) return;
+      this.identity = next;
+      await writeJson(this.identityPath, this.identity);
+    });
   }
 
   /* -------------------------------- peers -------------------------------- */
@@ -194,8 +267,15 @@ export class DeepConnectStore {
   /** Replace the roster with what the relay just reported. */
   async setPeers(peers) {
     return this.#serial(async () => {
-      this.peers = Array.isArray(peers) ? peers : [];
-      await writeJson(this.peersPath, { version: DOC_VERSION, at: Date.now(), peers: this.peers });
+      const previous = new Map(this.peers.map((peer) => [String(peer.deviceId ?? ''), peer]));
+      const now = Date.now();
+      this.peers = (Array.isArray(peers) ? peers : []).map((peer) => {
+        const id = String(peer?.deviceId ?? '');
+        const old = previous.get(id);
+        const addedAt = Number(old?.addedAt ?? peer?.addedAt ?? 0);
+        return { ...peer, deviceId: id, addedAt: Number.isFinite(addedAt) && addedAt > 0 ? addedAt : now };
+      });
+      await writeJson(this.peersPath, { version: DOC_VERSION, at: now, peers: this.peers });
     });
   }
 
@@ -244,7 +324,19 @@ export class DeepConnectStore {
   /** Persist a fetched conversation copy. */
   async putHistory(deviceId, sessionId, document) {
     return this.#serial(async () => {
-      await writeJson(this.#historyPath(deviceId, sessionId), document);
+      const path = this.#historyPath(deviceId, sessionId);
+      await writeJson(path, document);
+      const info = await stat(path).catch(() => undefined);
+      if (info !== undefined) {
+        this.historyMeta.set(`${deviceId}\u0000${sessionId}`, {
+          path,
+          bytes: info.size,
+          mtimeMs: info.mtimeMs,
+          deviceId,
+          sessionId,
+        });
+        await this.#pruneMemory();
+      }
     });
   }
 
@@ -267,6 +359,9 @@ export class DeepConnectStore {
   async dropPeerHistory(deviceId) {
     return this.#serial(async () => {
       await rm(join(this.remoteDir, encodeURIComponent(deviceId)), { recursive: true, force: true });
+      for (const [key, entry] of [...this.historyMeta]) {
+        if (entry.deviceId === deviceId) this.historyMeta.delete(key);
+      }
       this.indices.delete(deviceId);
       await rm(join(this.indexDir, `${encodeURIComponent(deviceId)}.json`), { force: true });
     });

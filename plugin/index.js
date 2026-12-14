@@ -31,6 +31,8 @@ import { SessionAdapter } from './host/sessions.js';
 import { createInheritedSession } from './host/inherit.js';
 import { RelayStation, adoptStation, openTunnel, parseStationLink, stationLink, findCloudflared, lanAddress } from './host/station.js';
 import { MobileGateway } from './host/mobile.js';
+import { AccountDiscovery, DEFAULT_DISCOVERY_URL } from './host/discovery.js';
+import { detectDeviceModel } from './host/device.js';
 import { PLUGIN_VERSION, MIN_VERSION, compareVersion } from './host/version.js';
 import { httpsGetJson, httpsDownload, curlGet } from './host/net.js';
 import { spawn } from 'node:child_process';
@@ -73,6 +75,10 @@ const KIND = {
 
 /** Largest raw event export one envelope may carry, comfortably below the relay's 16 MB frame cap. */
 const MAX_EXPORT_BYTES = 12 * 1024 * 1024;
+/** Wait this long for peers to announce before offering our own relay station. */
+const AUTO_HOST_GRACE_MS = 6_000;
+/** How often stale discovery entries are pruned and the relay election is re-run. */
+const AUTO_RECONCILE_MS = 5_000;
 
 /** The highest semver tag in a GitHub tags payload, or ''. */
 export function pickLatestVersion(tags) {
@@ -91,6 +97,8 @@ export function pickLatestVersion(tags) {
  */
 export function apply(ctx, config) {
   const root = String(config?.root ?? 'deep-connect');
+  /** A Loader-row relayUrl pins this deployment (tests, VPS operators) and disables auto discovery. */
+  const pinnedRelay = String(config?.relayUrl ?? '').trim() !== '';
   const settings = {
     relayUrl: String(config?.relayUrl ?? ''),
     token: String(config?.token ?? ''),
@@ -103,6 +111,14 @@ export function apply(ctx, config) {
     // v3.0.2: whether this machine shares conversation bodies (and allows
     // inheritance) with the station. The index stays visible either way.
     shareMemory: config?.shareMemory !== false,
+    // V5: same-account auto discovery + automatic station election. A Loader-row
+    // relayUrl pins the deployment and turns this off (tests and VPS operators).
+    autoAccount: pinnedRelay ? false : config?.autoAccount !== false,
+    discoveryUrl: String(config?.discoveryUrl ?? ''),
+    // Whether peers may send prompts / commands into this machine. Account-only
+    // discovery makes "same account" the trust boundary, but a user can still
+    // switch remote assistance off on a machine they do not want controlled.
+    allowRemote: config?.allowRemote !== false,
     // v4: phone access over a QR code, and one-click self-update.
     mobileEnabled: config?.mobileEnabled === true,
     mobileToken: String(config?.mobileToken ?? ''),
@@ -157,14 +173,29 @@ export function apply(ctx, config) {
     /** Per-session sync bookkeeping for the panel: key -> {at, ok, error}. */
     syncState: new Map(),
     syncedAt: 0,
-    /** A station this machine is currently hosting (v3). */
+    /** A station this machine is currently hosting (v3/V5). */
     station: undefined,
     stationError: '',
     stationAdopted: false,
+    /** V5 same-account discovery and election. */
+    discovery: undefined,
+    /** deviceId -> latest presence heard on the discovery topic. */
+    presences: new Map(),
+    discoveryStartedAt: 0,
+    autoRelayKey: '',
+    autoHostTimer: undefined,
+    autoHostStarting: false,
+    selfCanHost: false,
+    selfModel: '',
+    selfPlatform: '',
+    autoHostCooldownUntil: 0,
+    lastAutoHostAttemptAt: 0,
     /** Phone gateway: `{ gateway, tunnel, url, error }`. */
     mobile: undefined,
     /** deviceId -> whether that peer shares conversation bodies. */
     peerShareMemory: new Map(),
+    /** deviceId -> whether that peer accepts remote prompts / commands. */
+    peerAllowRemote: new Map(),
     updateInfo: undefined,
     updateCheckedAt: 0,
     nextUpdateCheckAt: 0,
@@ -213,9 +244,37 @@ export function apply(ctx, config) {
    * @returns {Promise<{ok: boolean, reason?: string}>}
    */
   async function establishKey() {
-    // v3: a station invite token is the primary secret. Every machine that
-    // pasted the same link derives the same key, and a machine that never saw
-    // the link cannot join even if it guesses the URL.
+    if (settings.autoAccount === true) {
+      // V5: the account is the room. A station's invite token only grants
+      // transport access now; using it as the key would make two same-account
+      // devices that joined different stations unable to read each other, which
+      // is exactly what auto-connect must avoid.
+      const accountId = await readAccountId();
+      if (accountId !== undefined) {
+        state.accountId = accountId;
+        state.key = await deriveKeyPbkdf2(accountId);
+        state.keySecret = accountId;
+        state.keySource = 'account';
+        log('info', `已用账号身份派生密钥（同账号自动互联），指纹 ${fingerprint(state.key)}`);
+        return { ok: true };
+      }
+      // An explicit passphrase is still allowed as a deliberate private room.
+      const configured = settings.secret.trim();
+      if (configured !== '') {
+        state.key = await deriveKeyPbkdf2(configured);
+        state.keySecret = configured;
+        state.keySource = 'passphrase';
+        state.accountId = undefined;
+        log('info', `已用口令派生密钥，指纹 ${fingerprint(state.key)}`);
+        return { ok: true };
+      }
+      state.key = undefined;
+      state.keySource = undefined;
+      state.keySecret = '';
+      state.accountId = undefined;
+      return { ok: false, reason: 'signed-out' };
+    }
+    // Legacy manual-station mode: a station invite token is the primary secret.
     const stationToken = settings.stationToken.trim();
     if (stationToken !== '') {
       state.key = await deriveKeyPbkdf2(stationToken);
@@ -358,6 +417,9 @@ export function apply(ctx, config) {
         deviceName: identity.name,
         at: now,
         shareMemory: settings.shareMemory === true,
+        allowRemote: settings.allowRemote !== false,
+        deviceModel: state.selfModel || identity.model || '',
+        platform: state.selfPlatform || identity.platform || '',
         entries: state.localIndex,
         // "发布命令" needs to name a workspace of THIS machine and the model
         // strength the sender chose, so both travel with the index.
@@ -390,6 +452,9 @@ export function apply(ctx, config) {
       deviceName: typeof payload.deviceName === 'string' ? payload.deviceName : from.slice(0, 8),
       at: Number(payload.at ?? Date.now()),
       shareMemory: payload.shareMemory !== false,
+      allowRemote: payload.allowRemote !== false,
+      deviceModel: typeof payload.deviceModel === 'string' ? payload.deviceModel : '',
+      platform: typeof payload.platform === 'string' ? payload.platform : '',
       entries: Array.isArray(payload.entries) ? payload.entries : [],
       workspaces,
       defaultWorkspacePath: typeof payload.defaultWorkspacePath === 'string' ? payload.defaultWorkspacePath : '',
@@ -397,6 +462,7 @@ export function apply(ctx, config) {
     };
     await store.setRemoteIndex(from, document);
     state.peerShareMemory.set(from, document.shareMemory !== false);
+    state.peerAllowRemote.set(from, document.allowRemote !== false);
     log('debug', `收到 ${document.deviceName} 的索引：${document.entries.length} 条`);
     queuePeerSync(from, document.entries);
   }
@@ -496,6 +562,7 @@ export function apply(ctx, config) {
       const document = await store.getRemoteIndex(peer.deviceId).catch(() => undefined);
       if (document !== undefined) {
         state.peerShareMemory.set(peer.deviceId, document.shareMemory !== false);
+        state.peerAllowRemote.set(peer.deviceId, document.allowRemote !== false);
         queuePeerSync(peer.deviceId, document.entries ?? []);
       }
     }
@@ -587,6 +654,8 @@ export function apply(ctx, config) {
    */
   function explainPeerFailure(reason) {
     const text = String(reason ?? '');
+    if (text === 'remote-control-off') return '对端关闭了「允许远程协助」，请在对端设置里打开后再试';
+    if (text === 'memory-sharing-off') return '对端关闭了「记忆共享」，无法读取或继承它的对话正文';
     if (text.includes('throwIfAborted')) {
       return `${text}（对端插件低于 4.0.5：它调用 Host 时缺 AbortSignal。把本机这版 plugin/ 同步到对端并重启）`;
     }
@@ -619,6 +688,10 @@ export function apply(ctx, config) {
     const sessionId = String(payload?.sessionId ?? '');
     const text = String(payload?.text ?? '').trim();
     const mode = payload?.mode === 'steer' ? 'steer' : 'queue';
+    if (settings.allowRemote !== true) {
+      await state.relay?.reply(from, requestId, { kind: KIND.prompt, sessionId, accepted: false, reason: 'remote-control-off' });
+      return;
+    }
     if (sessionId === '' || text === '') {
       await state.relay?.reply(from, requestId, { kind: KIND.prompt, sessionId, accepted: false, reason: 'bad-request' });
       return;
@@ -704,6 +777,10 @@ export function apply(ctx, config) {
    */
   async function serveTask(from, payload, requestId) {
     const text = String(payload?.text ?? '').trim();
+    if (settings.allowRemote !== true) {
+      await state.relay?.reply(from, requestId, { kind: KIND.task, accepted: false, reason: 'remote-control-off' });
+      return;
+    }
     const controller = ctx.get?.('sessionController');
     const makeSession = controller?.create;
     const prompt = controller?.prompt;
@@ -940,6 +1017,187 @@ export function apply(ctx, config) {
     settings.token = '';
     await store.setConfig({ stationUrl: '', stationToken: '', stationRole: '', relayUrl: '', token: '' });
     await applyStationConfig();
+  }
+
+  /* ---------------------- V5 same-account discovery ---------------------- */
+
+  /**
+   * What this device announces to the account's discovery topic.
+   *
+   * `station` is only offered while this machine is actually hosting a PUBLIC
+   * station. A LAN-only station is not advertised as a candidate because the
+   * other device may be on the other side of the internet.
+   */
+  function presencePayload() {
+    const identity = store.getIdentity();
+    const live = state.station?.describe?.();
+    const station = live?.running === true && live?.public === true && live?.baseUrl && live?.token
+      ? {
+          url: live.baseUrl,
+          token: live.token,
+          public: true,
+          startedAt: Number(live.startedAt ?? 0),
+        }
+      : null;
+    const now = Date.now();
+    return {
+      deviceId: identity.deviceId,
+      name: settings.deviceName.trim() !== ''
+        ? settings.deviceName
+        : (identity.name !== '' ? identity.name : identity.deviceId.slice(0, 12)),
+      model: state.selfModel || identity.model || '',
+      platform: state.selfPlatform || identity.platform || '',
+      addedAt: identity.createdAt,
+      canHost: state.selfCanHost === true && now >= Number(state.autoHostCooldownUntil ?? 0),
+      station,
+      allowRemote: settings.allowRemote !== false,
+    };
+  }
+
+  /** Start the account discovery loop once the account key exists. */
+  function startDiscovery() {
+    if (settings.autoAccount !== true || state.key === undefined) return;
+    if (state.discovery !== undefined) return;
+    const endpoint = settings.discoveryUrl.trim() !== '' ? settings.discoveryUrl.trim() : DEFAULT_DISCOVERY_URL;
+    if (endpoint === 'off' || endpoint === 'none') return;
+    state.discoveryStartedAt = Date.now();
+    state.discovery = new AccountDiscovery({
+      endpoint,
+      channel: channelFor(state.keySecret),
+      key: state.key,
+      deviceId: store.getIdentity().deviceId,
+      version: PLUGIN_VERSION,
+      getPresence: presencePayload,
+      onPresence: (presence) => {
+        state.presences.set(presence.deviceId, presence);
+        void reconcileAutoRelay().catch((error) => log('warn', `自动互联选主失败：${error instanceof Error ? error.message : String(error)}`));
+      },
+      log,
+    });
+    state.discovery.start();
+    log('info', `同账号自动互联已启动：${endpoint}`);
+    setTimeout(() => {
+      void reconcileAutoRelay().catch((error) => log('warn', `自动互联重新选主失败：${error instanceof Error ? error.message : String(error)}`));
+      state.discovery?.refresh();
+    }, AUTO_HOST_GRACE_MS).unref?.();
+  }
+
+  /** Stop discovery (when the user switches back to a manual station or signs out). */
+  function stopDiscovery() {
+    state.discovery?.stop();
+    state.discovery = undefined;
+    state.presences.clear();
+    state.discoveryStartedAt = 0;
+  }
+
+  /** Point the relay client at one endpoint, restarting only when it actually changed. */
+  async function ensureAutoRelay(url, token, role) {
+    const nextUrl = String(url ?? '');
+    const nextToken = String(token ?? '');
+    const nextRole = role === 'host' || role === 'join' ? role : '';
+    const key = `${nextUrl}\u0000${nextToken}`;
+    if (key === state.autoRelayKey) return;
+    state.autoRelayKey = key;
+    settings.relayUrl = nextUrl;
+    settings.token = nextToken;
+    settings.stationRole = nextRole;
+    state.relay?.restart({
+      key: state.key,
+      relayUrl: nextUrl,
+      token: nextToken,
+      secret: state.keySecret,
+      deviceName: settings.deviceName,
+    });
+    state.lastIndexAt = 0;
+    log('info', nextUrl === '' ? '自动互联：正在等待可用的中继站' : `自动互联：${nextRole === 'host' ? '本机托管' : '已连接'} ${nextUrl}`);
+    if (nextUrl !== '') {
+      setTimeout(() => {
+        if (state.relay?.connected === true) void publishIndex({ force: true }).catch(() => undefined);
+      }, 1500).unref?.();
+    }
+  }
+
+  /**
+   * Elect one relay station for the account.
+   *
+   * Sticky: the station that has been alive longest wins, so an existing healthy
+   * room is never preempted by a machine that just booted. If no station exists,
+   * the lowest device id that can host (cloudflared present) starts one after
+   * the grace period; everyone else waits for its announcement.
+   */
+  async function reconcileAutoRelay() {
+    if (settings.autoAccount !== true || state.key === undefined) return;
+    const now = Date.now();
+    const self = presencePayload();
+    const selfId = self.deviceId;
+    const peers = state.discovery?.getPresences(now) ?? [];
+    const all = [self, ...peers.filter((presence) => presence.deviceId !== selfId && presence.v === PLUGIN_VERSION)];
+    const candidates = all
+      .filter((presence) => presence.station !== null && presence.station !== undefined)
+      .sort((left, right) => (
+        Number(left.station?.startedAt ?? 0) - Number(right.station?.startedAt ?? 0)
+        || String(left.deviceId).localeCompare(String(right.deviceId))
+      ));
+    if (candidates.length > 0) {
+      const chosen = candidates[0];
+      if (chosen.deviceId === selfId) {
+        const live = state.station?.describe?.();
+        if (live?.running === true) {
+          await ensureAutoRelay(live.localUrl !== '' ? live.localUrl : live.baseUrl, live.token, 'host');
+        }
+      } else {
+        await ensureAutoRelay(chosen.station.url, chosen.station.token, 'join');
+      }
+      return;
+    }
+    // No station yet. Clear a dead endpoint so the panel honestly says "waiting".
+    await ensureAutoRelay('', '', '');
+    const canHost = all
+      .filter((presence) => presence.canHost === true)
+      .sort((left, right) => String(left.deviceId).localeCompare(String(right.deviceId)));
+    const designated = canHost[0];
+    if (
+      designated !== undefined
+      && designated.deviceId === selfId
+      && state.selfCanHost === true
+      && now - state.discoveryStartedAt >= AUTO_HOST_GRACE_MS
+      && state.autoHostStarting !== true
+      && now >= Number(state.autoHostCooldownUntil ?? 0)
+      && now - Number(state.lastAutoHostAttemptAt ?? 0) > 30_000
+    ) {
+      state.lastAutoHostAttemptAt = now;
+      void startAutoStation();
+    }
+  }
+
+  /** Start this machine's public station as the account's elected relay. */
+  async function startAutoStation() {
+    if (state.autoHostStarting === true) return;
+    state.autoHostStarting = true;
+    try {
+      const result = await createStation(true);
+      if (result.public !== true) {
+        state.stationError = '自动互联：本机中继站没有获得公网入口（Cloudflare 隧道不可用）';
+        log('warn', state.stationError);
+        await state.station?.stop().catch(() => undefined);
+        state.station = undefined;
+        state.autoHostCooldownUntil = Date.now() + 60_000;
+      } else {
+        state.stationError = '';
+        log('info', `自动互联：本机已托管公网中继站 ${result.baseUrl}`);
+      }
+      state.discovery?.refresh();
+      await reconcileAutoRelay().catch(() => undefined);
+    } catch (error) {
+      state.autoHostCooldownUntil = Date.now() + 60_000;
+      state.stationError = `自动互联：建立中继站失败 ${error instanceof Error ? error.message : String(error)}`;
+      log('warn', state.stationError);
+      await state.station?.stop().catch(() => undefined);
+      state.station = undefined;
+      state.discovery?.refresh();
+    } finally {
+      state.autoHostStarting = false;
+    }
   }
 
   /* ------------------------------ self-update ------------------------------ */
@@ -1220,15 +1478,36 @@ export function apply(ctx, config) {
         fingerprint: '',
         sessionCount: rows.filter((row) => row.ownerId === peer.deviceId).length,
         shareMemory: state.peerShareMemory.get(peer.deviceId) !== false,
+        allowRemote: state.peerAllowRemote.get(peer.deviceId) !== false,
+        deviceModel: typeof document?.deviceModel === 'string' && document.deviceModel !== '' ? document.deviceModel : '',
+        platform: typeof document?.platform === 'string' ? document.platform : '',
+        addedAt: Number(peer.addedAt ?? 0),
         workspaces,
         defaultWorkspacePath: typeof document?.defaultWorkspacePath === 'string' ? document.defaultWorkspacePath : '',
+        // `model` stays the model-strength selection (the command picker reads it);
+        // `deviceModel` is the hardware label shown in the device list.
         model: normalizeModelSelection(document?.model),
       };
     }));
+    const memory = store.memoryUsage();
+    const discovery = state.discovery?.describe() ?? {
+      enabled: settings.autoAccount === true,
+      endpoint: settings.discoveryUrl !== '' ? settings.discoveryUrl : DEFAULT_DISCOVERY_URL,
+      topic: '',
+      connected: false,
+      error: '',
+      peers: 0,
+      startedAt: 0,
+      lastPublishAt: 0,
+      lastMessageAt: 0,
+    };
     return {
       self: {
         deviceId: identity.deviceId,
         name: identity.name !== '' ? identity.name : `未命名设备 ${identity.deviceId.slice(4, 10)}`,
+        deviceModel: state.selfModel || identity.model || '',
+        platform: state.selfPlatform || identity.platform || '',
+        addedAt: Number(identity.createdAt ?? 0),
         fingerprint: state.key === undefined ? '' : fingerprint(state.key),
         channelShort: relay.channelShort,
         relayUrl: relay.relayUrl,
@@ -1240,6 +1519,14 @@ export function apply(ctx, config) {
         outbox: relay.outbox ?? 0,
         httpMode: relay.httpMode === true,
         shareMemory: settings.shareMemory === true,
+        allowRemote: settings.allowRemote !== false,
+        autoAccount: settings.autoAccount === true,
+        discoveryUrl: settings.discoveryUrl,
+        memoryLimitBytes: memory.limitBytes,
+        memoryUsedBytes: memory.bytes,
+        canHost: state.selfCanHost === true,
+        workspaces: localWorkspaces(),
+        defaultWorkspacePath: localDefaultDirectory(),
       },
       peers,
       sessions: rows,
@@ -1248,6 +1535,7 @@ export function apply(ctx, config) {
       protocol: PROTOCOL_VERSION,
       edition: 'Pro',
       station: stationView(),
+      discovery,
       mobile: mobileView(),
       update: state.updateInfo ?? {
         current: PLUGIN_VERSION,
@@ -1268,6 +1556,9 @@ export function apply(ctx, config) {
         syncQueued: state.syncQueue.length,
         syncRunning: state.syncRunning === true,
         syncedAt: state.syncedAt,
+        memoryUsedBytes: memory.bytes,
+        memoryLimitBytes: memory.limitBytes,
+        memorySessions: memory.sessions,
       },
       sessionsAvailable: sessions.available,
       degraded: sessions.degraded,
@@ -1321,12 +1612,14 @@ export function apply(ctx, config) {
 
     if (action === 'configure') {
       const patch = {};
-      for (const key of ['relayUrl', 'token', 'secret', 'deviceName']) {
+      for (const key of ['relayUrl', 'token', 'secret', 'deviceName', 'discoveryUrl']) {
         if (typeof body[key] === 'string') patch[key] = body[key];
       }
-      for (const key of ['autoConnect', 'autoIndex', 'shareMemory']) {
+      for (const key of ['autoConnect', 'autoIndex', 'shareMemory', 'autoAccount', 'allowRemote']) {
         if (typeof body[key] === 'boolean') patch[key] = body[key];
       }
+      const beforeAuto = settings.autoAccount;
+      const beforeSecret = state.keySecret;
       const merged = await store.setConfig(patch);
       // `merged` is the PERSISTED config; a Loader-provided relayUrl (the normal
       // deployment) is not persisted, so copying it wholesale would erase the
@@ -1342,24 +1635,66 @@ export function apply(ctx, config) {
       settings.indexIntervalMs = merged.indexIntervalMs;
       settings.historyLimitEvents = merged.historyLimitEvents;
       settings.shareMemory = merged.shareMemory;
+      settings.autoAccount = pinnedRelay ? false : (patch.autoAccount !== undefined ? patch.autoAccount === true : merged.autoAccount === true);
+      if (patch.discoveryUrl !== undefined || merged.discoveryUrl !== '') settings.discoveryUrl = merged.discoveryUrl;
+      settings.allowRemote = merged.allowRemote;
       if (patch.deviceName !== undefined) {
         settings.deviceName = patch.deviceName;
       }
-      // A new passphrase changes the key, so it has to be re-derived before the
-      // socket is restarted; otherwise the next frame would go out under the
-      // old key and every peer would fail to open it.
+      // A new passphrase or switching account mode changes the key, so it has
+      // to be re-derived before the socket is restarted.
       const established = await establishKey();
-      state.relay?.restart({
-        relayUrl: settings.relayUrl,
-        token: settings.token,
-        secret: state.keySecret,
-        key: state.key,
-        deviceName: settings.deviceName,
-      });
-      // A memory-sharing change must reach peers promptly: they gate their
-      // inherit/body requests on the flag carried by the index.
+      if (settings.autoAccount && established.ok) {
+        const keyChanged = beforeSecret !== state.keySecret;
+        if (beforeAuto !== true || keyChanged || patch.discoveryUrl !== undefined) {
+          stopDiscovery();
+          state.autoRelayKey = '';
+          settings.relayUrl = '';
+          settings.token = '';
+          state.relay?.restart({
+            relayUrl: '',
+            token: '',
+            secret: state.keySecret,
+            key: state.key,
+            deviceName: settings.deviceName,
+          });
+          startDiscovery();
+        } else {
+          state.relay?.restart({
+            relayUrl: settings.relayUrl,
+            token: settings.token,
+            secret: state.keySecret,
+            key: state.key,
+            deviceName: settings.deviceName,
+          });
+          state.discovery?.refresh();
+          void reconcileAutoRelay().catch(() => undefined);
+        }
+      } else {
+        stopDiscovery();
+        state.autoRelayKey = '';
+        if (beforeAuto === true) {
+          // Switching from automatic to manual: take the persisted manual
+          // station fields back so a previously pinned room is usable again.
+          settings.stationUrl = merged.stationUrl;
+          settings.stationToken = merged.stationToken;
+          settings.stationRole = merged.stationRole;
+          settings.relayUrl = merged.relayUrl;
+          settings.token = merged.token;
+        }
+        state.relay?.restart({
+          relayUrl: settings.relayUrl,
+          token: settings.token,
+          secret: state.keySecret,
+          key: state.key,
+          deviceName: settings.deviceName,
+        });
+      }
+      // A memory-sharing or remote-assistance change must reach peers promptly:
+      // they gate their inherit/body/prompt requests on the flags carried by the index.
       state.lastIndexAt = 0;
       void publishIndex({ force: true }).catch(() => undefined);
+      state.discovery?.refresh();
       if (!established.ok && established.reason === 'signed-out') {
         log('warn', '尚未登录 DeepSeek 账号，且没有设置口令，无法派生密钥');
       }
@@ -1371,7 +1706,20 @@ export function apply(ctx, config) {
       if (!established.ok && established.reason === 'signed-out') {
         return { ok: true, warning: 'signed-out' };
       }
-      state.relay?.restart({ key: state.key, relayUrl: settings.relayUrl, token: settings.token, secret: state.keySecret });
+      if (settings.autoAccount) {
+        state.autoRelayKey = '';
+        stopDiscovery();
+        state.relay?.restart({
+          relayUrl: '',
+          token: '',
+          secret: state.keySecret,
+          key: state.key,
+          deviceName: settings.deviceName,
+        });
+        startDiscovery();
+      } else {
+        state.relay?.restart({ key: state.key, relayUrl: settings.relayUrl, token: settings.token, secret: state.keySecret });
+      }
       return { ok: true };
     }
 
@@ -1445,6 +1793,7 @@ export function apply(ctx, config) {
       if (peer === undefined || peer.online !== true || state.relay?.connected !== true) {
         throw notFound('对端设备当前不在线，无法继续这条对话');
       }
+      if (state.peerAllowRemote.get(deviceId) === false) throw badRequest('对端已关闭远程协助，无法向它发送消息');
       const reply = await askPeer(deviceId, { need: KIND.prompt, sessionId, text, mode });
       if (reply === undefined) throw notFound('对端没有在超时时间内确认，请稍后重试');
       if (reply.accepted !== true) throw badRequest(`对端拒绝执行：${explainPeerFailure(reply.reason ?? 'unknown')}`);
@@ -1473,7 +1822,8 @@ export function apply(ctx, config) {
         throw badRequest(`这条会话的原始事件有 ${Number(reply.bytes ?? 0)} 字节，超过单次传输上限 ${MAX_EXPORT_BYTES} 字节`);
       }
       if (reply.error !== undefined) throw notFound(`对端无法导出这条会话：${String(reply.error)}`);
-      const created = await createInheritedSession({ persistence, ctx, payload: reply, log });
+      const workspaceId = typeof body.workspaceId === 'string' && body.workspaceId.trim() !== '' ? body.workspaceId.trim() : '';
+      const created = await createInheritedSession({ persistence, ctx, payload: reply, workspaceId, log });
       // The new session is local, so the panel's merged view must be rebuilt for
       // it to show up without waiting for the next index tick.
       state.lastIndexAt = 0;
@@ -1518,6 +1868,7 @@ export function apply(ctx, config) {
         title: typeof reply.title === 'string' ? reply.title : '',
         eventCount: created.eventCount,
         cwd: created.cwd,
+        workspaceId: created.workspaceId ?? workspaceId,
         ran,
         task,
         runError,
@@ -1533,6 +1884,7 @@ export function apply(ctx, config) {
       if (peer === undefined || peer.online !== true || state.relay?.connected !== true) {
         throw notFound('对端设备当前不在线，无法下发任务');
       }
+      if (state.peerAllowRemote.get(deviceId) === false) throw badRequest('对端已关闭远程协助，无法向它下发命令');
       // The asking machine picks the target's workspace and the model strength;
       // both are forwarded verbatim so the peer cannot quietly substitute its
       // own defaults.
@@ -1663,53 +2015,96 @@ export function apply(ctx, config) {
     void (async () => {
       await store.load().catch((e) => { throw new Error("store.load: " + e.message); });
       const persisted = store.getConfig();
-      // v3: a station is the only normal way in. The legacy `relayUrl`/`secret`
-      // pair still works when a deployment passes it explicitly (tests, a VPS
-      // operator editing the Loader row); the panel no longer offers it.
-      settings.stationUrl = settings.stationUrl || persisted.stationUrl;
-      settings.stationToken = settings.stationToken || persisted.stationToken;
-      settings.stationRole = settings.stationRole || persisted.stationRole;
-      if (settings.stationRole === 'host') {
-        // The station processes are detached, so an in-place update keeps the
-        // link alive. Adopt them when they still answer; only ask for a fresh
-        // station when they are really gone.
-        const adopted = await adoptStation({ root, log }).catch(() => undefined);
-        if (adopted !== undefined) {
-          state.station = adopted;
-          state.stationAdopted = true;
-          settings.stationUrl = adopted.baseUrl;
-          settings.stationToken = adopted.token;
-          settings.relayUrl = adopted.localUrl;
-          settings.token = adopted.token;
-        } else {
-          settings.stationUrl = '';
-          settings.stationToken = '';
-          settings.stationRole = '';
-          settings.relayUrl = '';
-          settings.token = '';
-          state.stationError = '正在自动重建中继站（重启后公网地址会变，需要把新链接发给其它设备）';
-          await store.setConfig({ stationUrl: '', stationToken: '', stationRole: '', relayUrl: '', token: '' }).catch(() => undefined);
-          // Re-host without asking: a dead station after a reboot or a crash
-          // should not force the user to click. The public address changes for
-          // quick tunnels, so the panel says a new link must be shared.
-          setTimeout(() => {
-            void createStation(true).catch((error) =>
-              log('warn', `自动重建中继站失败：${error instanceof Error ? error.message : String(error)}`),
-            );
-          }, 2_000).unref?.();
-        }
-      } else if (settings.stationToken !== '') {
-        settings.relayUrl = settings.stationUrl;
-        settings.token = settings.stationToken;
-      } else if (String(config?.relayUrl ?? '').trim() === '') {
-        // No station, no explicit relay: stay offline and let the panel show the
-        // two station buttons instead of silently dialing a stale legacy URL.
+      // V5: auto discovery is the default. A Loader-row relayUrl pins a
+      // deployment (tests / operators) and keeps the manual station path; a
+      // persisted `autoAccount: false` lets a user opt out from the panel.
+      settings.autoAccount = pinnedRelay
+        ? false
+        : (config?.autoAccount !== undefined ? config.autoAccount === true : persisted.autoAccount !== false);
+      settings.discoveryUrl = settings.discoveryUrl || persisted.discoveryUrl || '';
+      settings.allowRemote = config?.allowRemote !== undefined ? config.allowRemote !== false : persisted.allowRemote !== false;
+      settings.shareMemory = persisted.shareMemory;
+      // Device model is detected once and persisted on the identity so the
+      // device list can show a real machine name before this device is seen.
+      try {
+        const detected = await detectDeviceModel();
+        state.selfModel = detected.model;
+        state.selfPlatform = detected.platform;
+        await store.setIdentityProfile(detected).catch(() => undefined);
+      } catch {
+        state.selfModel = store.getIdentity().model;
+        state.selfPlatform = store.getIdentity().platform;
+      }
+      state.selfCanHost = (await findCloudflared()) !== undefined;
+
+      if (settings.autoAccount) {
+        // Auto mode ignores persisted manual station endpoints: the election
+        // selects a relay from the account's discovery announcements instead.
+        settings.stationUrl = settings.stationUrl || persisted.stationUrl;
+        settings.stationToken = settings.stationToken || persisted.stationToken;
+        settings.stationRole = settings.stationRole || persisted.stationRole;
         settings.relayUrl = '';
         settings.token = '';
+        // If a previous process crashed and left a public station behind, keep
+        // it instead of asking Cloudflare for another quick tunnel on every
+        // reload. A LAN-only remnant is stopped so the election can retry.
+        const adopted = await adoptStation({ root, log }).catch(() => undefined);
+        if (adopted !== undefined) {
+          if (adopted.public === true && adopted.baseUrl !== '') {
+            state.station = adopted;
+            state.stationAdopted = true;
+            settings.stationRole = 'host';
+            settings.stationUrl = adopted.baseUrl;
+            settings.stationToken = adopted.token;
+            log('info', `自动互联：接续了上次的公开中继站 ${adopted.baseUrl}`);
+          } else {
+            await adopted.stop().catch(() => undefined);
+          }
+        }
+      } else {
+        settings.stationUrl = settings.stationUrl || persisted.stationUrl;
+        settings.stationToken = settings.stationToken || persisted.stationToken;
+        settings.stationRole = settings.stationRole || persisted.stationRole;
+        if (settings.stationRole === 'host') {
+          // The station processes are detached, so an in-place update keeps the
+          // link alive. Adopt them when they still answer; only ask for a fresh
+          // station when they are really gone.
+          const adopted = await adoptStation({ root, log }).catch(() => undefined);
+          if (adopted !== undefined) {
+            state.station = adopted;
+            state.stationAdopted = true;
+            settings.stationUrl = adopted.baseUrl;
+            settings.stationToken = adopted.token;
+            settings.relayUrl = adopted.localUrl;
+            settings.token = adopted.token;
+          } else {
+            settings.stationUrl = '';
+            settings.stationToken = '';
+            settings.stationRole = '';
+            settings.relayUrl = '';
+            settings.token = '';
+            state.stationError = '正在自动重建中继站（重启后公网地址会变，需要把新链接发给其它设备）';
+            await store.setConfig({ stationUrl: '', stationToken: '', stationRole: '', relayUrl: '', token: '' }).catch(() => undefined);
+            // Re-host without asking: a dead station after a reboot or a crash
+            // should not force the user to click. The public address changes for
+            // quick tunnels, so the panel says a new link must be shared.
+            setTimeout(() => {
+              void createStation(true).catch((error) =>
+                log('warn', `自动重建中继站失败：${error instanceof Error ? error.message : String(error)}`),
+              );
+            }, 2_000).unref?.();
+          }
+        } else if (settings.stationToken !== '') {
+          settings.relayUrl = settings.stationUrl;
+          settings.token = settings.stationToken;
+        } else if (String(config?.relayUrl ?? '').trim() === '') {
+          // No station, no explicit relay: stay offline and let the panel show the
+          // two station buttons instead of silently dialing a stale legacy URL.
+          settings.relayUrl = '';
+          settings.token = '';
+        }
+        settings.token = settings.token || persisted.token;
       }
-      // No relayUrl fallback: under v3 a missing station must stay offline, not
-      // resurrect the pre-v3 address that no v3 peer can talk to.
-      settings.token = settings.token || persisted.token;
       settings.secret = settings.secret || persisted.secret;
       settings.deviceName = settings.deviceName || persisted.deviceName || '';
       settings.autoConnect = persisted.autoConnect;
@@ -1751,6 +2146,7 @@ export function apply(ctx, config) {
             const document = await store.getRemoteIndex(String(device.id)).catch(() => undefined);
             if (document !== undefined) {
               state.peerShareMemory.set(String(device.id), document.shareMemory !== false);
+              state.peerAllowRemote.set(String(device.id), document.allowRemote !== false);
               queuePeerSync(String(device.id), document.entries ?? []);
             }
           }
@@ -1764,6 +2160,7 @@ export function apply(ctx, config) {
       // A device that just joined has no idea who else is here; say hello with
       // the current index so the newcomer sees this machine immediately.
       relay.start();
+      if (settings.autoAccount) startDiscovery();
       if (settings.autoIndex && sessions.available) {
         await publishIndex({ force: true });
       }
@@ -1777,6 +2174,12 @@ export function apply(ctx, config) {
       ctx.interval(() => {
         void publishIndex();
       }, settings.indexIntervalMs);
+      // V5: prune stale discovery entries and re-run the relay election.
+      ctx.interval(() => {
+        if (settings.autoAccount) {
+          void reconcileAutoRelay().catch((error) => log('warn', `自动互联巡检失败：${error instanceof Error ? error.message : String(error)}`));
+        }
+      }, AUTO_RECONCILE_MS);
       // v3: ask GitHub once in the background. A failure is silent here; the
       // panel still shows the checked timestamp and "无法检查更新" when asked.
       setTimeout(() => {
@@ -1815,6 +2218,7 @@ export function apply(ctx, config) {
     })().catch((error) => log('warn', `Deep Connect 启动失败：${error instanceof Error ? error.message : String(error)}`));
     return () => {
       state.started = false;
+      stopDiscovery();
       state.relay?.stop();
       state.relay = undefined;
       void state.station?.stop().catch(() => undefined);

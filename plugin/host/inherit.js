@@ -53,6 +53,33 @@ function defaultCwd(ctx) {
 }
 
 /**
+ * Resolve one of THIS machine's workspaces.
+ *
+ * V5 lets the user pick where an imported conversation continues. The workspace
+ * list belongs to the Host, so the browser only sends an id and this side
+ * resolves the real path and attaches the new session to that workspace.
+ * @param {object} ctx - the Host plugin context.
+ * @param {string} workspaceId - the local workspace id, or ''.
+ * @returns {object|undefined} the workspace entity.
+ */
+function resolveWorkspace(ctx, workspaceId) {
+  if (typeof workspaceId !== 'string' || workspaceId.trim() === '') return undefined;
+  const id = workspaceId.trim();
+  const registry = ctx.get?.('workspaceRegistry');
+  if (registry === undefined) return undefined;
+  const direct = typeof registry.get === 'function' ? registry.get(id) : undefined;
+  if (direct !== undefined && direct !== null) return direct;
+  const listed = typeof registry.list === 'function' ? registry.list() ?? [] : [];
+  return listed.find((workspace) => String(workspace?.id ?? '') === id);
+}
+
+/** A usable local directory for a resolved workspace, or ''. */
+function workspacePath(workspace) {
+  const path = workspace?.path;
+  return typeof path === 'string' && path.startsWith('/') ? path : '';
+}
+
+/**
  * Re-sequence one event for the copy.
  *
  * Sequence numbers must be contiguous from 0 and are the copy's own numbers, so
@@ -86,10 +113,11 @@ function normalizeEvent(event, index, seqMap) {
  * @param {object} options.persistence - `ctx.sessionPersistence`.
  * @param {object} options.ctx - the Host plugin context (for the default cwd).
  * @param {object} options.payload - the peer's `export` answer.
+ * @param {string} [options.workspaceId] - local workspace to attach the copy to.
  * @param {Function} [options.log] - level/message logger.
- * @returns {Promise<{sessionId: string, eventCount: number, cwd?: string}>}
+ * @returns {Promise<{sessionId: string, eventCount: number, cwd?: string, workspaceId?: string}>}
  */
-export async function createInheritedSession({ persistence, ctx, payload, log = () => {} }) {
+export async function createInheritedSession({ persistence, ctx, payload, workspaceId, log = () => {} }) {
   if (persistence === undefined || typeof persistence.create !== 'function') {
     throw new Error('这个部署没有挂载可写的会话存储（sessionPersistence），无法在本机继承');
   }
@@ -97,6 +125,10 @@ export async function createInheritedSession({ persistence, ctx, payload, log = 
   if (source.length === 0) throw new Error('对端没有返回任何会话事件，无法继承');
   if (source.length > MAX_EVENTS) throw new Error(`这条会话有 ${source.length} 条事件，超过继承上限 ${MAX_EVENTS}`);
 
+  const workspace = resolveWorkspace(ctx, workspaceId);
+  if (typeof workspaceId === 'string' && workspaceId.trim() !== '' && workspace === undefined) {
+    throw new Error(`本机没有找到工作区 ${workspaceId}，无法把这条会话接到那个工作区`);
+  }
   const version = (await localFormatVersion(persistence)) ?? Number(payload?.header?.version ?? 0);
   if (!Number.isInteger(version) || version <= 0) throw new Error('无法确定本机的会话格式版本，拒绝写入');
 
@@ -108,7 +140,7 @@ export async function createInheritedSession({ persistence, ctx, payload, log = 
   }
 
   const sessionId = `session-${randomUUID()}`;
-  const cwd = defaultCwd(ctx);
+  const cwd = workspacePath(workspace) || defaultCwd(ctx);
   const header = {
     version,
     id: sessionId,
@@ -122,8 +154,16 @@ export async function createInheritedSession({ persistence, ctx, payload, log = 
     const events = source.map((event, index) => normalizeEvent(event, index, seqMap));
     await handle.append(events);
     await handle.flush();
-    log('info', `已继承会话 ${String(payload?.sessionId ?? '')} -> ${sessionId}（${events.length} 条事件）`);
-    return { sessionId, eventCount: events.length, ...(cwd === undefined ? {} : { cwd }) };
+    if (workspace !== undefined && typeof workspace.attachSession === 'function') {
+      await workspace.attachSession(sessionId);
+    }
+    log('info', `已继承会话 ${String(payload?.sessionId ?? '')} -> ${sessionId}（${events.length} 条事件${workspace === undefined ? '' : '，已接入工作区 ' + String(workspace.id ?? workspaceId ?? '')}）`);
+    return {
+      sessionId,
+      eventCount: events.length,
+      ...(cwd === undefined ? {} : { cwd }),
+      ...(workspace === undefined ? {} : { workspaceId: String(workspace.id ?? workspaceId ?? '') }),
+    };
   } catch (error) {
     // The created shell cannot be deleted through this API; say so plainly rather
     // than pretending the failed copy never happened.

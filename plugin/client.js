@@ -155,6 +155,8 @@ window.__ModuleLoader__.load({
 				status: 'loading',
 				/** The `self` object of the last `list`/`configure` reply. */
 				self: null,
+				/** Same-account discovery status from the Host (`null` before the first reply). */
+				discovery: null,
 				/** Every peer the Host knows about. */
 				peers: [],
 				/** Every session index entry: this machine's rows and the peers'. */
@@ -173,6 +175,8 @@ window.__ModuleLoader__.load({
 				query: '',
 				/** The Workspace of the TARGET device this command should land in; '' = its default. */
 				taskWorkspaceId: '',
+				/** The LOCAL workspace where an inherited conversation should continue; '' = default directory. */
+				inheritWorkspaceId: '',
 				/** `provider\u0000model` chosen here for the target's run; '' = its default. */
 				taskModelKey: '',
 				/** Reasoning effort id for the chosen model; '' = the model's default. */
@@ -207,6 +211,14 @@ window.__ModuleLoader__.load({
 			if (delta < 7 * 86_400_000) return t('timeDays').replace('{n}', String(Math.max(1, Math.round(delta / 86_400_000))));
 			const date = new Date(value);
 			return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
+		}
+
+		/** Calendar date (`YYYY-MM-DD`) for a device's added date. */
+		function formatDate(timestamp) {
+			const value = Number(timestamp);
+			if (!Number.isFinite(value) || value <= 0) return '—';
+			const date = new Date(value);
+			return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 		}
 
 		/** Numeric semver comparison, mirrored from the Host so the gate is local. */
@@ -499,15 +511,39 @@ function compareVersions(a, b) {
 			railHint: '点设备卡片查看它上面的任务；开关控制本机是否把对话正文共享给中继站。',
 			memoryShare: '记忆共享',
 			memoryOff: '未共享',
-			memoryOnHint: '本机对话正文会同步给同站设备，并允许它们继承。',
+			memoryOnHint: '本机对话正文会同步给同账号设备，并允许它们继承。',
 			memoryOffHint: '只广播标题与任务计数，对端拉不到正文，也无法继承。',
+			memoryUsage: '记忆空间 {used} / {limit}',
+			memoryUsageHint: '远端对话正文的本地缓存；超过 1 GB 时自动清理最早的内容。',
+			deviceModel: '设备型号',
+			deviceAddedAt: '添加日期',
+			devicePlatform: '系统',
+			settingsAutoAccount: '同账号自动互联',
+			settingsAutoAccountHint: '登录同一个 DeepSeek 账号并安装同一版本后自动发现；默认开启。关闭后可使用手动中继站。',
+			settingsAllowRemote: '允许远程协助',
+			settingsAllowRemoteHint: '允许同账号设备控制本机对话、插话和发命令；关闭后拒绝远端输入。',
+			autoDiscoveryTitle: '同账号自动互联',
+			autoDiscoveryWaiting: '正在自动发现同账号设备…',
+			autoDiscoveryConnected: '已连接自动发现',
+			autoDiscoveryError: '自动发现不可用：{error}',
+			autoDiscoveryHint: '两台机器登录同一个 DeepSeek 账号、安装同一版本 Deep Connect 即可互联，无需手动粘贴中继站链接。',
+			autoDiscoveryEndpoint: '发现服务',
+			autoDiscoveryPeers: '已发现 {n} 台同版本设备',
+			autoRelay: '自动中继',
+			autoRelayWaiting: '等待可用中继',
+			remoteAssist: '远程协助',
+			remoteAssistHint: '你正在控制 {name} 上的对话：可以发消息、插话，或把这条对话接手到本机继续。',
+			remoteDisabled: '对端关闭了远程协助，无法发送消息或命令。',
+			inheritWorkspace: '接手到本机工作区',
+			inheritWorkspaceDefault: '默认工作区（本机默认目录）',
+			relayContinue: '接手并继续',
+			deviceCommand: '远程协助 · 给这台设备发命令',
 			tasksTitle: '任务与状态',
 			noTasks: '这台设备没有任务记录。',
 			taskOpen: '待办 {n}',
 			taskDone: '完成 {n}',
 			taskGoal: '目标 {n}',
 			taskTeam: '团队 {n}',
-			deviceCommand: '给这台设备发命令',
 			deviceCommandPlaceholder: '例如：跑一下昨天的数据统计，把结果放在桌面',
 			deviceCommandHint: '命令会在那台设备的指定工作区里新建一条会话执行；工作区和模型强度都由本机选。',
 			deviceCommandSend: '下发',
@@ -687,15 +723,39 @@ function compareVersions(a, b) {
 			railHint: 'Pick a device to see its tasks; the switch controls whether this machine shares conversation bodies with the station.',
 			memoryShare: 'Share memory',
 			memoryOff: 'not shared',
-			memoryOnHint: 'This machine shares conversation bodies and allows inheritance.',
+			memoryOnHint: 'This machine shares conversation bodies with same-account devices and allows inheritance.',
 			memoryOffHint: 'Only titles and task counts are broadcast; peers cannot fetch bodies or inherit.',
+			memoryUsage: 'Memory space {used} / {limit}',
+			memoryUsageHint: 'Local cache of peer conversation bodies; oldest content is evicted above 1 GB.',
+			deviceModel: 'Device model',
+			deviceAddedAt: 'Added',
+			devicePlatform: 'System',
+			settingsAutoAccount: 'Auto-connect on the same account',
+			settingsAutoAccountHint: 'Devices signed in to the same DeepSeek account and running the same version find each other automatically. Disable to use a manual station.',
+			settingsAllowRemote: 'Allow remote assistance',
+			settingsAllowRemoteHint: 'Same-account devices may control conversations on this machine and send it commands. Off refuses all remote input.',
+			autoDiscoveryTitle: 'Same-account discovery',
+			autoDiscoveryWaiting: 'Looking for same-account devices…',
+			autoDiscoveryConnected: 'Discovery connected',
+			autoDiscoveryError: 'Discovery unavailable: {error}',
+			autoDiscoveryHint: 'Two machines signed in to the same DeepSeek account and running the same Deep Connect version connect automatically — no station link needed.',
+			autoDiscoveryEndpoint: 'Discovery service',
+			autoDiscoveryPeers: '{n} same-version devices found',
+			autoRelay: 'Auto relay',
+			autoRelayWaiting: 'waiting for a relay',
+			remoteAssist: 'Remote assistance',
+			remoteAssistHint: 'You are controlling the conversation on {name}: send messages, interject, or pull it into this machine to continue.',
+			remoteDisabled: 'The other device turned off remote assistance; messages and commands are disabled.',
+			inheritWorkspace: 'Continue in local workspace',
+			inheritWorkspaceDefault: 'Default workspace (this machine’s default directory)',
+			relayContinue: 'Take over and continue',
 			tasksTitle: 'Tasks and status',
 			noTasks: 'This device has no task records.',
 			taskOpen: '{n} open',
 			taskDone: '{n} done',
 			taskGoal: '{n} goals',
 			taskTeam: '{n} team',
-			deviceCommand: 'Send a command to this device',
+			deviceCommand: 'Remote assistance · send a command to this device',
 			deviceCommandPlaceholder: 'e.g. run yesterday’s stats and drop the results on the Desktop',
 			deviceCommandHint: 'The command creates a session in the workspace you pick ON THAT DEVICE; both the workspace and the model strength are chosen here.',
 			deviceCommandSend: 'Send',
@@ -842,6 +902,7 @@ function compareVersions(a, b) {
 					draft.version = typeof value.version === 'string' ? value.version : '';
 					draft.minVersion = typeof value.minVersion === 'string' ? value.minVersion : '4.0.2';
 					draft.station = value.station !== null && typeof value.station === 'object' ? value.station : null;
+					draft.discovery = value.discovery !== null && typeof value.discovery === 'object' ? value.discovery : null;
 					draft.mobile = value.mobile !== null && typeof value.mobile === 'object' ? value.mobile : null;
 					draft.update = value.update !== null && typeof value.update === 'object' ? value.update : null;
 					draft.error = null;
@@ -1010,6 +1071,9 @@ function compareVersions(a, b) {
 				if (typeof patch?.autoIndex === 'boolean') body.autoIndex = patch.autoIndex;
 				if (typeof patch?.autoConnect === 'boolean') body.autoConnect = patch.autoConnect;
 				if (typeof patch?.shareMemory === 'boolean') body.shareMemory = patch.shareMemory;
+				if (typeof patch?.autoAccount === 'boolean') body.autoAccount = patch.autoAccount;
+				if (typeof patch?.allowRemote === 'boolean') body.allowRemote = patch.allowRemote;
+				if (typeof patch?.discoveryUrl === 'string') body.discoveryUrl = patch.discoveryUrl;
 				store.update((draft) => { draft.pending = true; });
 				try {
 					const value = await request(body);
@@ -1105,31 +1169,47 @@ function compareVersions(a, b) {
 			 * Inherit the open (remote) conversation as a new local session.
 			 *
 			 * The Host asks the owner for its raw event log and writes a fresh
-			 * local session from it; the owner's conversation is untouched.
+			 * local session into the chosen LOCAL workspace; `run: true` also
+			 * admits one prompt so this machine continues the task.
+			 * @param run - true = copy AND continue here; false = copy only.
 			 * @returns whether the Host created the local session.
 			 */
-			async function inheritSession() {
+			async function inheritSession(run = false) {
 				const reader = store.getSnapshot().reader;
 				if (reader === null) return false;
+				const workspaceId = String(store.getSnapshot().inheritWorkspaceId ?? '');
+				const workspace = (Array.isArray(store.getSnapshot().self?.workspaces) ? store.getSnapshot().self.workspaces : [])
+					.find((entry) => String(entry?.id ?? '') === workspaceId);
 				store.update((draft) => {
 					draft.pending = true;
 					draft.error = null;
 					draft.sent = null;
 				});
 				try {
-					// "继承" is the copy half: keep the transcript here for reading and
-					// manual continuation. Running the task here is "接力", below.
-					const value = await request({ action: 'inherit', deviceId: reader.deviceId, sessionId: reader.sessionId, run: false });
+					const value = await request({
+						action: 'inherit',
+						deviceId: reader.deviceId,
+						sessionId: reader.sessionId,
+						run: run === true,
+						...(workspaceId === '' ? {} : { workspaceId }),
+					});
 					if (disposed) return false;
 					const id = typeof value.sessionId === 'string' ? value.sessionId : '';
+					const runError = typeof value.runError === 'string' ? value.runError : '';
+					const place = workspace === undefined ? '' : ` · ${String(workspace.title || workspace.path || workspaceId)}`;
 					store.update((draft) => {
 						draft.pending = false;
 						draft.sent = {
-							text: t('inheritedToast').replace('{id}', shortOf(id, 22)).replace('{n}', String(count(value.eventCount ?? 0))),
+							text: run === true
+								? (runError === ''
+									? t('taskRelayedRunning').replace('{id}', shortOf(id, 22)) + place
+									: t('taskRelayedRunFailed').replace('{id}', shortOf(id, 22)).replace('{error}', runError))
+								: t('inheritedToast').replace('{id}', shortOf(id, 22)).replace('{n}', String(count(value.eventCount ?? 0))) + place,
 							mode: 'system',
 							at: Date.now(),
 							inherited: id,
 						};
+						if (runError !== '') draft.error = runError;
 					});
 					// The new session is local; rebuild the merged view so it appears.
 					await load(true);
@@ -1205,9 +1285,18 @@ function compareVersions(a, b) {
 			async function inheritRow(deviceId, sessionId, options = {}) {
 				if (deviceId === '' || sessionId === '') return false;
 				const run = options.run === true;
+				const workspaceId = typeof options.workspaceId === 'string' && options.workspaceId !== ''
+					? options.workspaceId
+					: String(store.getSnapshot().inheritWorkspaceId ?? '');
 				store.update((draft) => { draft.pending = true; draft.error = null; });
 				try {
-					const value = await request({ action: 'inherit', deviceId, sessionId, run });
+					const value = await request({
+						action: 'inherit',
+						deviceId,
+						sessionId,
+						run,
+						...(workspaceId === '' ? {} : { workspaceId }),
+					});
 					if (disposed) return false;
 					const localId = String(value?.sessionId ?? '');
 					const runError = typeof value?.runError === 'string' ? value.runError : '';
@@ -1419,10 +1508,21 @@ function compareVersions(a, b) {
 		 * The settings section, rendered inline so the unconfigured empty state
 		 * can offer exactly the same fields without a second implementation.
 		 */
-		function SettingsSection({ t, self, station, update, version, mobile, pending, onSave, onGenerate, onJoin, onStop, onCheckUpdate, onInstallUpdate, onToggleMobile, onLeaveStation }) {
+		function SettingsSection({ t, self, station, discovery, update, version, mobile, pending, onSave, onGenerate, onJoin, onStop, onCheckUpdate, onInstallUpdate, onToggleMobile, onLeaveStation }) {
 			const [deviceName, setDeviceName] = React.useState(typeof self?.name === 'string' ? self.name : '');
 			const [autoIndex, setAutoIndex] = React.useState(true);
 			const [autoConnect, setAutoConnect] = React.useState(true);
+			const [autoAccount, setAutoAccount] = React.useState(self?.autoAccount === true);
+			const [allowRemote, setAllowRemote] = React.useState(self?.allowRemote !== false);
+			// The Host snapshot can arrive after this component mounted (the first
+			// list call is async), so follow the authoritative flags when they change
+			// instead of freezing whatever the first render happened to see.
+			React.useEffect(() => {
+				setAutoAccount(self?.autoAccount === true);
+			}, [self?.autoAccount]);
+			React.useEffect(() => {
+				setAllowRemote(self?.allowRemote !== false);
+			}, [self?.allowRemote]);
 			const [joinLink, setJoinLink] = React.useState('');
 			const [copied, setCopied] = React.useState('');
 			const fingerprint = typeof self?.fingerprint === 'string' ? self.fingerprint : '';
@@ -1444,6 +1544,24 @@ function compareVersions(a, b) {
 				{ className: 'dc_settings', 'data-dc': 'settings' },
 				h('h2', { className: 'dc_sectionTitle' }, t('settingsTitle')),
 				div(
+					'dc_settingsRow',
+					el(Toggle, { t, name: 'settingsAutoAccount', hint: 'settingsAutoAccountHint', value: autoAccount, onChange: setAutoAccount }),
+					el(Toggle, { t, name: 'settingsAllowRemote', hint: 'settingsAllowRemoteHint', value: allowRemote, onChange: setAllowRemote }),
+				),
+				autoAccount
+					? div(
+						'dc_auto',
+						h('h3', { className: 'dc_stationTitle' }, t('autoDiscoveryTitle'), span('dc_badge', `v${version ?? ''}`, { title: t('proBadge') })),
+						para('dc_fieldHint', t('autoDiscoveryHint')),
+						div(
+							'dc_deviceMeta',
+							span(null, t('autoDiscoveryPeers').replace('{n}', String(count(discovery?.peers)))),
+							span('dc_mono', String(discovery?.endpoint ?? self?.discoveryUrl ?? 'https://ntfy.sh'), { title: String(discovery?.endpoint ?? '') }),
+							span(null, discovery?.connected === true ? t('autoDiscoveryConnected') : t('autoDiscoveryWaiting')),
+						),
+						discovery?.error !== undefined && discovery?.error !== '' ? para('dc_errorText', t('autoDiscoveryError').replace('{error}', String(discovery.error))) : null,
+					)
+					: div(
 					'dc_station',
 					h('h3', { className: 'dc_stationTitle' }, t('stationTitle'), span('dc_badge', `v${version ?? ''}`, { title: t('proBadge') })),
 					para('dc_fieldHint', t('stationIntro')),
@@ -1479,7 +1597,7 @@ function compareVersions(a, b) {
 					el(Toggle, { t, name: 'settingsAutoIndex', hint: 'settingsAutoIndexHint', value: autoIndex, onChange: setAutoIndex }),
 					el(Toggle, { t, name: 'settingsAutoConnect', hint: 'settingsAutoConnectHint', value: autoConnect, onChange: setAutoConnect }),
 				),
-				div('dc_settingsRow dc_settingsRowEnd', button('dc_primary', pending ? t('saving') : t('save'), () => onSave({ deviceName, autoIndex, autoConnect }), { disabled: pending })),
+				div('dc_settingsRow dc_settingsRowEnd', button('dc_primary', pending ? t('saving') : t('save'), () => onSave({ deviceName, autoIndex, autoConnect, autoAccount, allowRemote }), { disabled: pending })),
 				h('h3', { className: 'dc_stationTitle' }, t('updateTitle')),
 				updateOutdated
 					? div(
@@ -1547,6 +1665,8 @@ function compareVersions(a, b) {
 					span(null, t('sessionCount').replace('{n}', String(count(peer?.sessionCount)))),
 					span(null, t('lastSeen').replace('{time}', formatRelativeTime(peer?.lastSeen, t))),
 					typeof peer?.platform === 'string' && peer.platform !== '' ? span(null, peer.platform) : null,
+					typeof peer?.deviceModel === 'string' && peer.deviceModel !== '' ? span(null, peer.deviceModel) : null,
+					Number(peer?.addedAt ?? 0) > 0 ? span(null, `${t('deviceAddedAt')} ${formatDate(peer.addedAt)}`) : null,
 				),
 				fingerprint === '' ? null : span('dc_deviceMeta', span('dc_deviceMetaLabel', t('fingerprint')), span('dc_mono dc_fingerprint', shortOf(fingerprint, 24), { title: fingerprint })),
 			);
@@ -1623,7 +1743,7 @@ function compareVersions(a, b) {
 		 * The reader: the session's title, its full transcript, and the composer
 		 * that hands a prompt to the machine owning the conversation.
 		 */
-		function ReaderView({ t, state, onBack, onSend, onInherit, onPane }) {
+		function ReaderView({ t, state, onBack, onSend, onInherit, onPane, onWorkspace }) {
 			// One open/closed flag per turn key, so collapsing is per tool call.
 			const [openTools, setOpenTools] = React.useState({});
 			const [draft, setDraft] = React.useState('');
@@ -1632,6 +1752,9 @@ function compareVersions(a, b) {
 			const owner = reader === null ? '' : reader.deviceId;
 			const online = owner !== '' && isDeviceOnline(owner, state.self, state.peers);
 			const remote = owner !== '' && owner !== state.self?.deviceId;
+			const ownerPeer = peerMap(state.peers).get(owner);
+			const remoteAllow = !remote || ownerPeer?.allowRemote !== false;
+			const localWorkspaces = Array.isArray(state.self?.workspaces) ? state.self.workspaces : [];
 			const ownerName = owner === ''
 				? ''
 				: owner === state.self?.deviceId
@@ -1655,6 +1778,7 @@ function compareVersions(a, b) {
 				'dc_tabs',
 				button(cx('dc_tab', pane === 'dialogue' && 'dc_tabOn'), `${t('paneDialogue')} ${count(allTurns.filter((turn) => !isTrajectory(turn)).length)}`, () => onPane?.('dialogue')),
 				button(cx('dc_tab', pane === 'trajectory' && 'dc_tabOn'), `${t('paneTrajectory')} ${count(allTurns.filter(isTrajectory).length)}`, () => onPane?.('trajectory')),
+				remote ? span('dc_badge', t('remoteAssist')) : null,
 				online && remote ? span('dc_badge dc_badgeLive', t('liveOn'), { title: t('liveHint') }) : null,
 			);
 			const body = state.historyStatus === 'loading'
@@ -1709,22 +1833,34 @@ function compareVersions(a, b) {
 				div(
 					'dc_composer',
 					h('textarea', {
-						className: 'dc_textarea', value: draft, rows: 3, disabled: !online,
-						placeholder: online ? t('composerPlaceholder') : offlineNote,
+						className: 'dc_textarea', value: draft, rows: 3, disabled: !online || !remoteAllow,
+						placeholder: !online ? offlineNote : (remoteAllow ? t('composerPlaceholder') : t('remoteDisabled')),
 						'aria-label': t('composerPlaceholder'),
 						onChange: (event) => setDraft(event.target.value),
 					}),
 					div(
 						'dc_composerRow',
-						span('dc_fieldHint', online ? t('composerHint') : offlineNote),
+						span('dc_fieldHint', !online ? offlineNote : (remoteAllow ? (remote ? t('remoteAssistHint').replace('{name}', ownerName) : t('composerHint')) : t('remoteDisabled'))),
 						span(
 							'dc_composerActions',
 							sent === null ? null : span('dc_sent', sent.text, { role: 'status' }),
-							remote ? button('dc_ghost', busy ? t('inheriting') : t('inherit'), () => void onInherit(), { disabled: busy || !online, title: t('inheritHint').replace('{name}', ownerName) }) : null,
-							button('dc_ghost', t('steer'), () => void composed('steer', () => setDraft('')), { disabled: !online || busy || draft.trim() === '' }),
-							button('dc_primary', busy ? t('sending') : t('send'), () => void composed('queue', () => setDraft('')), { disabled: !online || busy || draft.trim() === '' }),
+							button('dc_ghost', t('steer'), () => void composed('steer', () => setDraft('')), { disabled: !online || !remoteAllow || busy || draft.trim() === '' }),
+							button('dc_primary', busy ? t('sending') : t('send'), () => void composed('queue', () => setDraft('')), { disabled: !online || !remoteAllow || busy || draft.trim() === '' }),
 						),
 					),
+					remote ? div(
+						'dc_inheritRow',
+						span('dc_fieldLabel', t('inheritWorkspace')),
+						h('select', {
+							className: 'dc_input dc_select', value: state.inheritWorkspaceId ?? '', 'aria-label': t('inheritWorkspace'),
+							onChange: (event) => onWorkspace?.(event.target.value),
+						},
+							h('option', { key: 'w:auto', value: '' }, t('inheritWorkspaceDefault')),
+							...localWorkspaces.map((workspace) => h('option', { key: `iw:${String(workspace.id)}`, value: String(workspace.id) }, String(workspace.title || workspace.path))),
+						),
+						button('dc_ghost', busy ? t('inheriting') : t('inherit'), () => void onInherit(false), { disabled: busy || !online, title: t('inheritHint').replace('{name}', ownerName) }),
+						button('dc_primary', busy ? t('inheriting') : t('relayContinue'), () => void onInherit(true), { disabled: busy || !online, title: t('inheritHint').replace('{name}', ownerName) }),
+					) : null,
 				),
 			);
 		}
@@ -1790,7 +1926,10 @@ function compareVersions(a, b) {
 
 			const self = state.self !== null && typeof state.self === 'object' ? state.self : null;
 			const pills = connectionState(self, state.pending === true, state.status !== 'loading');
-			const relayUrl = typeof self?.relayUrl === 'string' && self.relayUrl !== '' ? self.relayUrl : t('relayUnset');
+			const autoMode = self?.autoAccount === true;
+			const relayUrl = typeof self?.relayUrl === 'string' && self.relayUrl !== ''
+				? self.relayUrl
+				: (autoMode ? t('autoRelayWaiting') : t('relayUnset'));
 			const fingerprint = typeof self?.fingerprint === 'string' ? self.fingerprint : '';
 			// A machine with no name of its own still needs a label in the header.
 			const deviceName = typeof self?.name === 'string' && self.name !== '' ? self.name : t('thisDevice');
@@ -1800,14 +1939,14 @@ function compareVersions(a, b) {
 			// The empty state is the honest answer to "there is nothing to show":
 			// no relay configured AND nothing ever arrived. A configured but silent
 			// relay keeps the lists, which carry their own "nothing here yet" lines.
-			const unconfigured = state.status === 'ready' && String(self?.relayUrl ?? '') === '' && peers.length === 0 && sessions.length === 0;
-			// v4.0.2 floor: a build older than the minimum gets one sealed screen,
+			const unconfigured = !autoMode && state.status === 'ready' && String(self?.relayUrl ?? '') === '' && peers.length === 0 && sessions.length === 0;
+			// V5 floor: a build older than the minimum gets one sealed screen,
 			// not a panel. The Host enforces the same rule server-side.
 			const belowFloor = typeof state.version === 'string' && state.version !== ''
-				&& compareVersions(state.version, String(state.minVersion ?? '4.0.2')) < 0;
+				&& compareVersions(state.version, String(state.minVersion ?? '5.0.0')) < 0;
 
 			if (belowFloor) {
-				const upgrade = `curl -fsSL https://cdn.jsdelivr.net/gh/zengpu987-ctrl/dsh-deep-connect@v${String(state.minVersion ?? '4.0.2') || '4.0.2'}/install.sh | bash`;
+				const upgrade = `curl -fsSL https://cdn.jsdelivr.net/gh/zengpu987-ctrl/dsh-deep-connect@v${String(state.minVersion ?? '5.0.0') || '5.0.0'}/install.sh | bash`;
 				return h(
 					'section',
 					{ className: 'dc_root', 'data-dc': 'panel' },
@@ -1824,17 +1963,6 @@ function compareVersions(a, b) {
 					),
 				);
 			}
-			// A non-interactive cosmos layer: stars, nebula and ringed planets sit
-			// behind every panel surface and never take pointer events.
-			const cosmos = h(
-				'div',
-				{ className: 'dc_cosmos', 'data-dc': 'cosmos', 'aria-hidden': 'true' },
-				span('dc_cosmosNebula'),
-				span('dc_cosmosStars'),
-				span('dc_cosmosPlanet dc_cosmosPlanetA', span('dc_cosmosRing')),
-				span('dc_cosmosPlanet dc_cosmosPlanetB'),
-				span('dc_cosmosPlanet dc_cosmosPlanetC', span('dc_cosmosRing dc_cosmosRingTilt')),
-			);
 			const header = h(
 				'header',
 				{ className: 'dc_head', 'data-window-drag': true },
@@ -1852,7 +1980,7 @@ function compareVersions(a, b) {
 					span(
 						'dc_headFacts',
 						el(Fact, { label: t('thisDevice'), value: deviceName }),
-						el(Fact, { label: t('stationTitle'), value: relayUrl, title: String(self?.relayUrl ?? '') }),
+						el(Fact, { label: autoMode ? t('autoRelay') : t('stationTitle'), value: relayUrl, title: String(self?.relayUrl ?? '') }),
 						el(Fact, { label: t('fingerprint'), value: fingerprint === '' ? '—' : shortOf(fingerprint, 24), title: fingerprint, mono: true }),
 					),
 					el(StatusPill, { state: pills, t }),
@@ -1884,6 +2012,7 @@ function compareVersions(a, b) {
 				t,
 				self,
 				station: state.station,
+				discovery: state.discovery,
 				update: state.update,
 				version: state.version,
 				mobile: state.mobile,
@@ -1905,6 +2034,10 @@ function compareVersions(a, b) {
 					online: true,
 					isRemote: false,
 					shareMemory: self?.shareMemory !== false,
+					allowRemote: self?.allowRemote !== false,
+					model: typeof self?.deviceModel === 'string' ? self.deviceModel : '',
+					platform: typeof self?.platform === 'string' ? self.platform : '',
+					addedAt: Number(self?.addedAt ?? 0),
 					sessionCount: sessions.filter((row) => row.isRemote !== true).length,
 				},
 				...peers.map((peer) => ({
@@ -1913,6 +2046,10 @@ function compareVersions(a, b) {
 					online: peer?.online === true,
 					isRemote: true,
 					shareMemory: peer?.shareMemory !== false,
+					allowRemote: peer?.allowRemote !== false,
+					model: typeof peer?.deviceModel === 'string' ? peer.deviceModel : '',
+					platform: typeof peer?.platform === 'string' ? peer.platform : '',
+					addedAt: Number(peer?.addedAt ?? 0),
 					lastSeen: Number(peer?.lastSeen ?? 0),
 					sessionCount: sessions.filter((row) => row.ownerId === peer?.deviceId).length,
 					// The command card picks a Workspace of THAT machine and shows the
@@ -1920,7 +2057,7 @@ function compareVersions(a, b) {
 					// survive this projection — dropping it silently emptied the picker.
 					workspaces: Array.isArray(peer?.workspaces) ? peer.workspaces : [],
 					defaultWorkspacePath: typeof peer?.defaultWorkspacePath === 'string' ? peer.defaultWorkspacePath : '',
-					model: peer?.model !== null && typeof peer?.model === 'object' ? peer.model : undefined,
+					modelSelection: peer?.model !== null && typeof peer?.model === 'object' ? peer.model : undefined,
 				})),
 			];
 			for (const device of deviceList) {
@@ -1956,6 +2093,8 @@ function compareVersions(a, b) {
 				total.team += Number(tasks.team ?? 0);
 				return total;
 			}, { open: 0, done: 0, goal: 0, team: 0 });
+			const memoryUsed = Number(self?.memoryUsedBytes ?? stats?.memoryUsedBytes ?? 0);
+			const memoryLimit = Number(self?.memoryLimitBytes ?? stats?.memoryLimitBytes ?? 0);
 			const rail = h(
 				'aside',
 				{ className: 'dc_rail', 'data-dc': 'rail' },
@@ -1970,6 +2109,7 @@ function compareVersions(a, b) {
 						{ 'aria-pressed': self?.shareMemory !== false, title: self?.shareMemory !== false ? t('memoryOnHint') : t('memoryOffHint') },
 					),
 					span('dc_fieldHint', self?.shareMemory !== false ? t('memoryOnHint') : t('memoryOffHint')),
+					span('dc_memoryUsage', t('memoryUsage').replace('{used}', formatBytes(memoryUsed) || '0 B').replace('{limit}', formatBytes(memoryLimit) || '—'), { title: t('memoryUsageHint') }),
 				),
 				list(
 					'dc_devices',
@@ -1994,14 +2134,18 @@ function compareVersions(a, b) {
 							cx('dc_devItem', device.deviceId === selectedDevice?.deviceId && 'dc_devItemOn', device.online && 'dc_devItemOnline'),
 							[
 								span(cx('dc_devDot', device.online ? 'dc_devDotOn' : 'dc_devDotOff')),
-								span('dc_devName', device.name, { title: device.name }),
+								span(
+									'dc_devText',
+									span('dc_devName', device.name, { title: device.name }),
+									device.model !== '' ? span('dc_devModel', device.model, { title: device.model }) : null,
+								),
 								span('dc_devMeta', t('deviceSessions').replace('{n}', String(count(device.sessionCount)))),
 								device.openTasks > 0 ? span('dc_devBadge', String(device.openTasks), { title: t('devOpenTasks').replace('{n}', String(device.openTasks)) }) : null,
 								device.isRemote === false ? span('dc_badge', t('thisDevice')) : null,
 								device.shareMemory === false ? span('dc_badge dc_badgeWarn', t('memoryOff')) : null,
 							],
 							() => actions.selectDevice(device.deviceId),
-							{ 'data-device-id': device.deviceId, title: device.name },
+							{ 'data-device-id': device.deviceId, title: `${device.name}${device.model === '' ? '' : ` · ${device.model}`}${device.addedAt ? ` · ${t('deviceAddedAt')} ${formatDate(device.addedAt)}` : ''}` },
 						),
 					))),
 				),
@@ -2016,6 +2160,12 @@ function compareVersions(a, b) {
 						selectedDevice === null ? null : span(cx('dc_badge', selectedDevice.online && 'dc_badgeOk'), selectedDevice.online ? t('online') : t('offline')),
 						selectedDevice?.isRemote === false ? span('dc_badge', t('thisDevice')) : null,
 						selectedDevice?.shareMemory === false ? span('dc_badge dc_badgeWarn', t('memoryOff')) : null,
+					),
+					selectedDevice === null ? null : div(
+						'dc_deviceMeta',
+						selectedDevice.model !== '' ? span(null, `${t('deviceModel')}: ${selectedDevice.model}`) : null,
+						selectedDevice.platform !== '' ? span(null, `${t('devicePlatform')}: ${selectedDevice.platform}`) : null,
+						selectedDevice.addedAt > 0 ? span(null, `${t('deviceAddedAt')}: ${formatDate(selectedDevice.addedAt)}`) : null,
 					),
 					div(
 						'dc_taskBoard',
@@ -2071,6 +2221,13 @@ function compareVersions(a, b) {
 							const picker = modelRows(state.modelCatalog);
 							const chosen = picker.find((row) => row.key === state.taskModelKey);
 							const efforts = chosen === undefined ? [] : chosen.efforts;
+							if (selectedDevice.allowRemote === false) {
+								return div(
+									'dc_command',
+									span('dc_fieldLabel', t('remoteAssist')),
+									para('dc_errorText', t('remoteDisabled')),
+								);
+							}
 							return div(
 								'dc_command',
 								span('dc_fieldLabel', t('deviceCommand')),
@@ -2145,16 +2302,15 @@ function compareVersions(a, b) {
 			);
 
 			if (state.view === 'reader') {
-				return h('section', { className: 'dc_root', 'data-dc': 'panel' }, cosmos, header, errorLine, el(ReaderView, { t, state, onBack: actions.closeReader, onSend: actions.sendPrompt, onInherit: actions.inheritSession, onPane: (pane) => store.update((draft) => { draft.readerPane = pane === 'trajectory' ? 'trajectory' : 'dialogue'; }) }));
+				return h('section', { className: 'dc_root', 'data-dc': 'panel' }, header, errorLine, el(ReaderView, { t, state, onBack: actions.closeReader, onSend: actions.sendPrompt, onInherit: (run) => void actions.inheritSession(run === true), onPane: (pane) => store.update((draft) => { draft.readerPane = pane === 'trajectory' ? 'trajectory' : 'dialogue'; }), onWorkspace: (workspaceId) => store.update((draft) => { draft.inheritWorkspaceId = typeof workspaceId === 'string' ? workspaceId : ''; }) }));
 			}
 			if (state.status === 'loading' && self === null) {
-				return h('section', { className: 'dc_root', 'data-dc': 'panel' }, cosmos, header, errorLine, div('dc_loading', t('loading')));
+				return h('section', { className: 'dc_root', 'data-dc': 'panel' }, header, errorLine, div('dc_loading', t('loading')));
 			}
 			if (unconfigured) {
 				return h(
 					'section',
 					{ className: 'dc_root', 'data-dc': 'panel' },
-					cosmos,
 					header,
 					errorLine,
 					div(
@@ -2167,13 +2323,13 @@ function compareVersions(a, b) {
 			return h(
 				'section',
 				{ className: 'dc_root', 'data-dc': 'panel' },
-				cosmos,
 				header,
 				errorLine,
 				state.view === 'settings'
 					? div('dc_scroll', settings)
 					: div(
 						'dc_body',
+						autoMode && String(self?.relayUrl ?? '') === '' ? div('dc_notice', span('dc_errorText', t('autoDiscoveryWaiting'))) : null,
 						stats === null ? null : para('dc_note dc_bodyNote', t('statsLine')
 							.replace('{local}', String(count(stats.local)))
 							.replace('{remote}', String(count(stats.remote)))
@@ -2335,47 +2491,17 @@ function compareVersions(a, b) {
 			'.dc_taskList{flex-direction:column;gap:6px;margin:8px 0 10px;padding:0;list-style:none;display:flex}.dc_taskItem{border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-layer-1);flex-direction:column;gap:3px;padding:8px 10px;display:flex}.dc_taskHead{align-items:center;gap:8px;display:flex}.dc_taskTitle{color:var(--dsw-alias-label-secondary);text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;font-size:12px;line-height:18px;overflow:hidden}.dc_taskItems{flex-direction:column;gap:2px;display:flex}.dc_taskLine{align-items:center;gap:6px;color:var(--dsw-alias-label-primary);font-size:12px;line-height:18px;display:flex}.dc_taskLineDone{color:var(--dsw-alias-label-caption);text-decoration:line-through}.dc_taskDot{border-radius:999px;background:var(--dsw-alias-state-warn-primary);flex:none;width:6px;height:6px}.dc_taskLineDone .dc_taskDot{background:var(--dsw-alias-state-success-primary)}.dc_taskText{text-overflow:ellipsis;white-space:nowrap;min-width:0;overflow:hidden}.dc_readerTasks{border-top:.5px solid var(--dsw-alias-border-l1);flex-direction:column;gap:4px;margin:8px 20px 0;padding-top:8px;display:flex}',
 			'.dc_select{flex:1;min-width:0;font-size:12px;padding:4px 6px}.dc_command{border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-layer-1);flex-direction:column;gap:6px;margin:6px 0 10px;padding:10px}.dc_commandRow{flex-direction:row;gap:8px;display:flex}.dc_rowAction{border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg);background:0 0;color:var(--dsw-alias-label-secondary);cursor:pointer;flex:none;align-self:center;margin-right:8px;padding:4px 8px;font:inherit;font-size:11px;line-height:16px}.dc_rowAction:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}',
 			'@media (max-width:720px){.dc_factValue{max-width:60vw}.dc_head{flex-wrap:wrap}.dc_rail{width:168px}.dc_workspace{flex-direction:column}.dc_rail{border-right:0;border-bottom:.5px solid var(--dsw-alias-border-l1);width:auto;flex-direction:row;flex-wrap:wrap;align-items:center}.dc_devices{flex-direction:row;flex-wrap:wrap}}',
-			// v4.1 frosted-glass skin: layered translucency, large radii, soft light.
-			'.dc_root{background:radial-gradient(1100px 560px at 8% -12%,color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent),transparent 62%),radial-gradient(900px 520px at 102% -6%,color-mix(in srgb,var(--dsw-alias-state-success-primary) 8%,transparent),transparent 58%),var(--dsw-alias-bg-base)}',
-			'.dc_head{position:relative;z-index:2;padding:16px 22px 12px;border-bottom:1px solid color-mix(in srgb,var(--dsw-alias-border-l1) 65%,transparent);background:color-mix(in srgb,var(--dsw-alias-bg-base) 70%,transparent);-webkit-backdrop-filter:blur(24px) saturate(170%);backdrop-filter:blur(24px) saturate(170%)}',
-			'.dc_title{font-weight:600;letter-spacing:.01em}.dc_headFacts{gap:16px}.dc_factValue{max-width:30vw}',
-			'.dc_ghost,.dc_primary{height:30px;border-radius:999px;padding:0 15px;transition:background .16s ease,box-shadow .16s ease,transform .16s ease,color .16s ease}.dc_ghost{border-width:1px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 55%,transparent);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}.dc_ghost:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 6px 16px color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent)}.dc_primary{background:linear-gradient(135deg,var(--dsw-alias-button-primary-fill),color-mix(in srgb,var(--dsw-alias-brand-primary) 78%,var(--dsw-alias-button-primary-fill)));box-shadow:0 8px 20px color-mix(in srgb,var(--dsw-alias-brand-primary) 26%,transparent)}.dc_primary:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 10px 24px color-mix(in srgb,var(--dsw-alias-brand-primary) 34%,transparent)}.dc_iconBtn{border:1px solid color-mix(in srgb,var(--dsw-alias-border-l1) 60%,transparent);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 55%,transparent)}',
-			'.dc_workspace{gap:16px;padding:0 16px 16px}.dc_rail{width:238px;padding:14px;gap:10px;border:1px solid color-mix(in srgb,var(--dsw-alias-border-l1) 65%,transparent);border-radius:24px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 62%,transparent);-webkit-backdrop-filter:blur(26px) saturate(160%);backdrop-filter:blur(26px) saturate(160%);box-shadow:inset 0 1px 0 color-mix(in srgb,var(--dsw-alias-label-primary) 7%,transparent),0 20px 48px color-mix(in srgb,var(--dsw-alias-label-primary) 9%,transparent)}.dc_main{padding:2px 2px 4px 0}',
-			'.dc_memory,.dc_device,.dc_row,.dc_taskItem,.dc_command,.dc_settings,.dc_blank,.dc_notice,.dc_composer,.dc_turn,.dc_station,.dc_mobile{border:1px solid color-mix(in srgb,var(--dsw-alias-border-l1) 62%,transparent);border-radius:20px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 66%,transparent);-webkit-backdrop-filter:blur(20px) saturate(150%);backdrop-filter:blur(20px) saturate(150%);box-shadow:inset 0 1px 0 color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent),0 8px 24px color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent)}',
-			'.dc_row,.dc_device,.dc_devItem,.dc_taskItem,.dc_ghost,.dc_tab,.dc_rowAction{transition:background .16s ease,box-shadow .16s ease,transform .16s ease,border-color .16s ease}',
-			'.dc_row:hover{transform:translateY(-1px);border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 28%,var(--dsw-alias-border-l1));box-shadow:inset 0 1px 0 color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent),0 14px 34px color-mix(in srgb,var(--dsw-alias-label-primary) 10%,transparent)}.dc_rowOpen{padding:10px 14px;gap:5px}.dc_rowAction{border-radius:999px}',
-			'.dc_devItem{border-radius:16px;padding:9px 11px}.dc_devItemOn{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 32%,transparent);background:linear-gradient(135deg,color-mix(in srgb,var(--dsw-alias-brand-primary) 16%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1) 40%,transparent));box-shadow:inset 0 1px 0 color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent)}.dc_devBadge{min-width:20px;height:18px;padding:0 6px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 18%,transparent);color:var(--dsw-alias-state-warn-primary);font-size:10.5px;font-weight:600;line-height:18px;text-align:center;flex:none}',
-			'.dc_badge,.dc_chip,.dc_dot{border-radius:999px}.dc_badge{padding:0 8px;line-height:19px}.dc_chip{padding:1px 8px;line-height:17px}',
-			'.dc_sectionTitle{font-size:13px;letter-spacing:.01em}.dc_sectionCount,.dc_fieldHint{font-size:11px}',
-			'.dc_searchRow{display:flex;align-items:center;gap:10px;margin:8px 0 4px}.dc_search{flex:1;min-width:0;border-radius:14px;padding:8px 12px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-2) 55%,transparent)}',
-			'.dc_input,.dc_textarea{border-width:1px;border-radius:14px;background:color-mix(in srgb,var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-1)) 72%,transparent);transition:border-color .16s ease,box-shadow .16s ease}.dc_input:focus,.dc_textarea:focus{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,var(--dsw-alias-border-l2));box-shadow:0 0 0 4px color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent)}',
-			'.dc_reader{padding:0 22px 18px}.dc_readerHead{padding-top:2px}.dc_tabs{padding:2px 0 8px;gap:6px}.dc_tab{border-radius:999px;padding:4px 13px}.dc_tabOn{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 30%,transparent);background:linear-gradient(135deg,color-mix(in srgb,var(--dsw-alias-brand-primary) 16%,transparent),transparent)}',
-			'.dc_turn{border-radius:16px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 58%,transparent)}.dc_turn_user{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 26%,transparent);background:linear-gradient(135deg,color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1) 55%,transparent))}.dc_turn_assistant{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 18%,transparent)}.dc_turnBody{padding:10px 14px 12px}',
-			'.dc_composer{border-radius:24px;padding:12px 14px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 72%,transparent)}.dc_sent{padding:2px 10px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 12%,transparent)}',
-			'.dc_settings{border-radius:24px;padding:16px 18px}.dc_station{border-radius:20px;padding:12px 14px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 50%,transparent)}.dc_qr{border-radius:18px;padding:8px;width:196px;height:196px;background:var(--dsw-alias-bg-base)}',
-			'.dc_scroll::-webkit-scrollbar,.dc_rail::-webkit-scrollbar,.dc_main::-webkit-scrollbar,.dc_turnBody::-webkit-scrollbar{width:10px;height:10px}.dc_scroll::-webkit-scrollbar-thumb,.dc_rail::-webkit-scrollbar-thumb,.dc_main::-webkit-scrollbar-thumb,.dc_turnBody::-webkit-scrollbar-thumb{border-radius:999px;border:3px solid transparent;background-clip:padding-box;background-color:color-mix(in srgb,var(--dsw-alias-label-caption) 34%,transparent)}.dc_scroll::-webkit-scrollbar-track,.dc_rail::-webkit-scrollbar-track,.dc_main::-webkit-scrollbar-track{background:transparent}',
-			'@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.dc_rail,.dc_memory,.dc_device,.dc_row,.dc_taskItem,.dc_command,.dc_settings,.dc_blank,.dc_notice,.dc_composer,.dc_turn,.dc_station,.dc_mobile,.dc_ghost{background:var(--dsw-alias-bg-layer-1)}}',
-			'@media (prefers-reduced-motion:reduce){.dc_row,.dc_device,.dc_devItem,.dc_taskItem,.dc_ghost,.dc_primary,.dc_tab{transition:none}.dc_ghost:hover:not(:disabled),.dc_primary:hover:not(:disabled),.dc_row:hover{transform:none}}',
-			'@media (max-width:720px){.dc_workspace{flex-direction:column;padding:0 10px 12px;gap:10px}.dc_rail{width:auto;flex-direction:row;flex-wrap:wrap;align-items:center;border:1px solid color-mix(in srgb,var(--dsw-alias-border-l1) 65%,transparent)}.dc_devices{flex-direction:row;flex-wrap:wrap}.dc_main{padding:0}.dc_factValue{max-width:58vw}.dc_head{flex-wrap:wrap;padding:12px 14px 10px}}',
-			// v4.2 lively layer: drifting colour fields, springy surfaces, staggered entry.
-			'.dc_root{overflow:hidden;isolation:isolate}.dc_root::before,.dc_root::after{content:"";position:absolute;border-radius:50%;filter:blur(64px);opacity:.55;z-index:0;pointer-events:none;animation:dc_drift 20s ease-in-out infinite alternate}.dc_root::before{width:440px;height:440px;left:-140px;top:-160px;background:radial-gradient(circle,color-mix(in srgb,var(--dsw-alias-brand-primary) 40%,transparent),transparent 70%)}.dc_root::after{width:400px;height:400px;right:-120px;bottom:-180px;background:radial-gradient(circle,color-mix(in srgb,var(--dsw-alias-state-success-primary) 28%,transparent),transparent 72%);animation-delay:-9s}@keyframes dc_drift{0%{transform:translate3d(0,0,0) scale(1)}100%{transform:translate3d(48px,34px,0) scale(1.18)}}',
-			'.dc_head,.dc_body,.dc_workspace,.dc_reader,.dc_scroll,.dc_settings,.dc_blank{position:relative;z-index:1}',
-			'@keyframes dc_rise{from{opacity:0;transform:translateY(9px) scale(.995)}to{opacity:1;transform:none}}.dc_rows>li,.dc_devices>li,.dc_taskList>li,.dc_turns>li,.dc_settings,.dc_command,.dc_searchRow,.dc_memory{animation:dc_rise .36s cubic-bezier(.22,.61,.36,1) both}.dc_rows>li:nth-child(2),.dc_devices>li:nth-child(2),.dc_taskList>li:nth-child(2){animation-delay:.035s}.dc_rows>li:nth-child(3),.dc_devices>li:nth-child(3),.dc_taskList>li:nth-child(3){animation-delay:.07s}.dc_rows>li:nth-child(4),.dc_devices>li:nth-child(4),.dc_taskList>li:nth-child(4){animation-delay:.105s}.dc_rows>li:nth-child(5),.dc_devices>li:nth-child(5){animation-delay:.14s}.dc_rows>li:nth-child(n+6),.dc_devices>li:nth-child(n+6){animation-delay:.17s}',
-			'.dc_dot_connected .dc_dotCore{animation:dc_breathe 2.6s ease-in-out infinite}@keyframes dc_breathe{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--dsw-alias-state-success-primary) 45%,transparent)}55%{box-shadow:0 0 0 6px color-mix(in srgb,var(--dsw-alias-state-success-primary) 0%,transparent)}}',
-			'.dc_tab{transition:background .2s ease,color .2s ease,transform .2s cubic-bezier(.34,1.56,.64,1),box-shadow .2s ease}.dc_tab:hover{transform:translateY(-1px)}.dc_tabOn{transform:translateY(-1px);box-shadow:0 6px 16px color-mix(in srgb,var(--dsw-alias-brand-primary) 18%,transparent)}',
-			'.dc_switch{transition:background .22s ease,box-shadow .22s ease}.dc_switchOn{box-shadow:0 0 0 4px color-mix(in srgb,var(--dsw-alias-state-success-primary) 16%,transparent)}.dc_switchKnob{transition:transform .28s cubic-bezier(.34,1.56,.64,1)}',
-			'.dc_ghost:active:not(:disabled),.dc_primary:active:not(:disabled),.dc_iconBtn:active:not(:disabled){transform:scale(.97)}.dc_devItem:hover{transform:translateX(2px)}.dc_devItemOn{box-shadow:inset 0 1px 0 color-mix(in srgb,var(--dsw-alias-label-primary) 10%,transparent),0 8px 22px color-mix(in srgb,var(--dsw-alias-brand-primary) 16%,transparent)}',
-			'.dc_composer:focus-within{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 38%,var(--dsw-alias-border-l2));box-shadow:0 0 0 4px color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent),0 18px 40px color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent)}',
-			'.dc_scroll,.dc_rail,.dc_main,.dc_turnBody{scroll-behavior:smooth}.dc_rowOpen:focus-visible,.dc_devItem:focus-visible{outline-offset:3px}',
-			'@media (prefers-reduced-motion:reduce){.dc_root::before,.dc_root::after,.dc_dot_connected .dc_dotCore,.dc_rows>li,.dc_devices>li,.dc_taskList>li,.dc_turns>li,.dc_settings,.dc_command,.dc_searchRow,.dc_memory{animation:none}.dc_tab,.dc_switch,.dc_switchKnob{transition:none}}',
-			// v4.3 cosmos theme: a quiet star field with two ringed planets.
-			'.dc_cosmos{position:absolute;inset:0;z-index:0;pointer-events:none;overflow:hidden;contain:strict}.dc_cosmosStars{position:absolute;inset:-10%;background-image:radial-gradient(1.2px 1.2px at 12% 18%,color-mix(in srgb,var(--dsw-alias-label-primary) 62%,transparent),transparent 60%),radial-gradient(1px 1px at 28% 72%,color-mix(in srgb,var(--dsw-alias-label-primary) 42%,transparent),transparent 60%),radial-gradient(1.4px 1.4px at 46% 34%,color-mix(in srgb,var(--dsw-alias-brand-primary) 70%,transparent),transparent 60%),radial-gradient(1px 1px at 63% 81%,color-mix(in srgb,var(--dsw-alias-label-primary) 36%,transparent),transparent 60%),radial-gradient(1.2px 1.2px at 78% 22%,color-mix(in srgb,var(--dsw-alias-label-primary) 52%,transparent),transparent 60%),radial-gradient(1px 1px at 88% 62%,color-mix(in srgb,var(--dsw-alias-brand-primary) 48%,transparent),transparent 60%),radial-gradient(1.1px 1.1px at 7% 88%,color-mix(in srgb,var(--dsw-alias-state-success-primary) 40%,transparent),transparent 60%),radial-gradient(1px 1px at 55% 8%,color-mix(in srgb,var(--dsw-alias-label-primary) 30%,transparent),transparent 60%);opacity:.7;animation:dc_twinkle 9s ease-in-out infinite alternate}@keyframes dc_twinkle{0%{opacity:.45}100%{opacity:.8}}',
-			'.dc_cosmosNebula{position:absolute;inset:-20%;background:radial-gradient(closest-side at 18% 12%,color-mix(in srgb,var(--dsw-alias-brand-primary) 26%,transparent),transparent 68%),radial-gradient(closest-side at 84% 78%,color-mix(in srgb,var(--dsw-alias-state-success-primary) 16%,transparent),transparent 70%),radial-gradient(closest-side at 70% 18%,color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent),transparent 60%);filter:blur(10px);animation:dc_nebula 26s ease-in-out infinite alternate}@keyframes dc_nebula{0%{transform:translate3d(-1.5%,-1%,0) scale(1)}100%{transform:translate3d(2%,1.5%,0) scale(1.06)}}',
-			'.dc_cosmosPlanet{position:absolute;border-radius:50%;background:radial-gradient(circle at 32% 28%,color-mix(in srgb,var(--dsw-alias-brand-primary) 70%,var(--dsw-alias-bg-base)),color-mix(in srgb,var(--dsw-alias-brand-primary) 26%,var(--dsw-alias-bg-base)) 62%,color-mix(in srgb,var(--dsw-alias-bg-base) 82%,transparent));box-shadow:inset -10px -14px 30px color-mix(in srgb,var(--dsw-alias-bg-base) 65%,transparent),0 0 40px color-mix(in srgb,var(--dsw-alias-brand-primary) 18%,transparent);opacity:.55}',
-			'.dc_cosmosPlanetA{width:190px;height:190px;right:-52px;top:-48px;animation:dc_float 14s ease-in-out infinite alternate}.dc_cosmosPlanetB{width:96px;height:96px;left:-30px;bottom:14%;background:radial-gradient(circle at 34% 30%,color-mix(in srgb,var(--dsw-alias-state-success-primary) 58%,var(--dsw-alias-bg-base)),color-mix(in srgb,var(--dsw-alias-state-success-primary) 20%,var(--dsw-alias-bg-base)) 64%,color-mix(in srgb,var(--dsw-alias-bg-base) 82%,transparent));animation:dc_float 18s ease-in-out -6s infinite alternate}.dc_cosmosPlanetC{width:54px;height:54px;right:18%;bottom:8%;opacity:.4;animation:dc_float 11s ease-in-out -3s infinite alternate}',
-			'.dc_cosmosRing{position:absolute;left:50%;top:50%;width:168%;height:46%;border:1.5px solid color-mix(in srgb,var(--dsw-alias-label-primary) 24%,transparent);border-radius:50%;transform:translate(-50%,-50%) rotate(-18deg);box-shadow:0 0 18px color-mix(in srgb,var(--dsw-alias-brand-primary) 14%,transparent)}.dc_cosmosRingTilt{border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 30%,transparent);transform:translate(-50%,-50%) rotate(24deg)}@keyframes dc_float{0%{transform:translate3d(0,0,0)}100%{transform:translate3d(-10px,12px,0)}}',
-			'@media (prefers-reduced-motion:reduce){.dc_cosmosStars,.dc_cosmosNebula,.dc_cosmosPlanet{animation:none}}',
-			'@media (max-width:720px){.dc_cosmosPlanetA{width:120px;height:120px;right:-44px;top:-36px}.dc_cosmosPlanetB{width:64px;height:64px}}',
+			".dc_searchRow{display:flex;align-items:center;gap:10px;margin:8px 0 4px}.dc_search{flex:1;min-width:0}",
+			".dc_tabs{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:2px 0 8px}.dc_tab{border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:0 0;color:var(--dsw-alias-label-secondary);cursor:pointer;padding:4px 12px;font:inherit;font-size:12px;line-height:18px}.dc_tab:hover{background:var(--dsw-alias-interactive-bg-hover)}.dc_tabOn{border-color:var(--dsw-alias-border-l3);background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover));color:var(--dsw-alias-label-primary)}",
+			".dc_station,.dc_auto{border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-layer-1);flex-direction:column;gap:8px;padding:12px 14px;display:flex}",
+			".dc_devBadge{min-width:20px;height:18px;padding:0 6px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 16%,transparent);color:var(--dsw-alias-state-warn-primary);font-size:10.5px;font-weight:600;line-height:18px;text-align:center;flex:none}",
+			".dc_devItem{padding:8px 10px}.dc_devItemOn{border-color:var(--dsw-alias-border-l2);background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover))}",
+			".dc_devText{flex:1;min-width:0;flex-direction:column;gap:1px;display:flex}.dc_devText .dc_devName{flex:none;font-size:12.5px;line-height:17px}.dc_devModel{color:var(--dsw-alias-label-caption);text-overflow:ellipsis;white-space:nowrap;font-size:10.5px;line-height:14px;overflow:hidden}",
+			".dc_memoryUsage{color:var(--dsw-alias-label-caption);font-variant-numeric:tabular-nums;font-size:11px;line-height:16px}",
+			".dc_inheritRow{border-top:.5px solid var(--dsw-alias-border-l2);flex-wrap:wrap;align-items:center;gap:8px;padding-top:8px;display:flex}.dc_inheritRow .dc_select{flex:1;min-width:160px}",
+			".dc_deviceMetaLabel{color:var(--dsw-alias-label-caption)}",
+			".dc_scroll::-webkit-scrollbar,.dc_rail::-webkit-scrollbar,.dc_main::-webkit-scrollbar,.dc_turnBody::-webkit-scrollbar{width:10px;height:10px}.dc_scroll::-webkit-scrollbar-thumb,.dc_rail::-webkit-scrollbar-thumb,.dc_main::-webkit-scrollbar-thumb,.dc_turnBody::-webkit-scrollbar-thumb{border-radius:999px;border:3px solid transparent;background-clip:padding-box;background-color:color-mix(in srgb,var(--dsw-alias-label-caption) 30%,transparent)}.dc_scroll::-webkit-scrollbar-track,.dc_rail::-webkit-scrollbar-track,.dc_main::-webkit-scrollbar-track{background:transparent}",
+			"body[data-ds-theme=dark] .dc_root{background:var(--dsw-alias-bg-base)}",
 		].join('');
 		//#endregion
 

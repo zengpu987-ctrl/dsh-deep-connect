@@ -82,6 +82,13 @@ function makeSession({ id, title, cwd, texts, tasks }) {
 function makeStubContext({ accountId, sessions, prompts, log }) {
   const routes = [];
   const listeners = [];
+  const attached = [];
+  const workspaceAlpha = {
+    id: 'ws-alpha',
+    path: '/Users/zp/work/alpha',
+    title: 'alpha',
+    attachSession: async (sessionId) => { attached.push(sessionId); },
+  };
   /** Every `create`/`selectModel` call the plugin made on this Host. */
   const creates = [];
   const models = [];
@@ -145,7 +152,8 @@ function makeStubContext({ accountId, sessions, prompts, log }) {
     // The asking machine picks the target's workspace and the model strength, so
     // these records prove what actually crossed the wire.
     workspaceRegistry: {
-      list: () => [{ id: 'ws-alpha', path: '/Users/zp/work/alpha', title: 'alpha' }],
+      list: () => [workspaceAlpha],
+      get: (id) => (id === 'ws-alpha' ? workspaceAlpha : undefined),
     },
     workingDirectory: { defaultDirectory: '/Users/zp/work/alpha' },
     agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) },
@@ -219,7 +227,7 @@ function makeStubContext({ accountId, sessions, prompts, log }) {
       return undefined;
     },
   };
-  return { ctx, routes, listeners, services, written, creates, models };
+  return { ctx, routes, listeners, services, written, creates, models, attached };
 }
 
 /* ------------------------------- run ------------------------------- */
@@ -504,8 +512,24 @@ try {
   check(promptsB.some((request) => request.sessionId === inherited.sessionId && String(request.content?.[0]?.text ?? '').includes('接力到本机')), 'the local machine starts the relayed task itself');
   check(String(inherited.task ?? '').includes('再补一个部署脚本'), 'the relay directive carries the original task text');
 
+  section('V5: a remote conversation can continue in a chosen local workspace');
+  const inheritedWs = await apiB.command({ action: 'inherit', deviceId: listA.self.deviceId, sessionId: 'session-alpha', workspaceId: 'ws-alpha', run: false });
+  check(typeof inheritedWs.sessionId === 'string', 'the workspace-bound inherit created a local session');
+  check(inheritedWs.workspaceId === 'ws-alpha', 'the result names the local workspace it continued in');
+  check(hostB.attached.includes(inheritedWs.sessionId), 'the new session is attached to the chosen local workspace');
+  check(inheritedWs.cwd === '/Users/zp/work/alpha', 'the copied session is anchored at the workspace directory');
+
+  section('V5: device model, added date, memory space and remote assistance flags');
+  check(typeof listA.self.deviceModel === 'string' && listA.self.deviceModel !== '', 'the self view advertises the detected device model');
+  check(Number(listA.self.addedAt ?? 0) > 0, 'the self view carries its added date');
+  check(listA.self.memoryLimitBytes === 1024 * 1024 * 1024, 'the shared-memory space defaults to 1 GiB');
+  check(listA.stats.memoryLimitBytes === 1024 * 1024 * 1024, 'stats report the 1 GiB memory space');
+  check(listA.self.allowRemote === true, 'remote assistance is allowed by default');
+  check(synced.peers.every((peer) => typeof peer.deviceModel === 'string' && peer.deviceModel !== ''), 'peers advertise their device model');
+  check(synced.peers.every((peer) => Number(peer.addedAt ?? 0) > 0), 'peers carry the date they were added');
+
   section('v3: station surface, invite links, version compare');
-  check(listA.version === PLUGIN_VERSION && listA.protocol === 3 && listA.edition === 'Pro', `the panel reports v3 Pro (${listA.version}/${listA.protocol}/${listA.edition})`);
+  check(listA.version === PLUGIN_VERSION && listA.protocol === 4 && listA.edition === 'Pro', `the panel reports V5 Pro (${listA.version}/${listA.protocol}/${listA.edition})`);
   check(listA.station !== null && typeof listA.station === 'object' && listA.station.link === '', 'a machine with no station reports an empty station');
   check(listA.update !== null && typeof listA.update === 'object' && listA.update.current === PLUGIN_VERSION, 'the update block reports the current version');
   const { parseStationLink, stationLink } = await import('../plugin/host/station.js');
@@ -573,6 +597,27 @@ try {
   await sleep(300);
   const afterShare = await apiA.command({ action: 'list' });
   check(afterShare.self.shareMemory === true, 'the switch reports itself back on');
+
+  section('v5: remote assistance can be switched off by the receiving device');
+  await apiB.command({ action: 'configure', allowRemote: false });
+  await until(async () => {
+    const value = await apiA.command({ action: 'list' });
+    const peer = value.peers.find((entry) => entry.deviceId === listB.self.deviceId);
+    return peer !== undefined && peer.online === true && peer.allowRemote === false ? value : undefined;
+  }, { timeoutMs: 15_000, what: 'A to see that B no longer accepts remote commands' });
+  let remoteBlocked = '';
+  try {
+    await apiA.command({ action: 'prompt', deviceId: listB.self.deviceId, sessionId: 'session-gamma', text: '远程测试' });
+  } catch (error) {
+    remoteBlocked = error instanceof Error ? error.message : String(error);
+  }
+  check(remoteBlocked.includes('remote-control-off') || remoteBlocked.includes('关闭远程协助'), `remote input is refused while the receiver has it off (${remoteBlocked})`);
+  await apiB.command({ action: 'configure', allowRemote: true });
+  await until(async () => {
+    const value = await apiA.command({ action: 'list' });
+    const peer = value.peers.find((entry) => entry.deviceId === listB.self.deviceId);
+    return peer !== undefined && peer.online === true && peer.allowRemote === true ? value : undefined;
+  }, { timeoutMs: 15_000, what: 'A to see that B accepts remote commands again' });
 
   section('v4: phone page + QR target');
   const mobile = await apiA.command({ action: 'mobile-enable' });

@@ -3,16 +3,16 @@
  *
  * `PLUGIN_VERSION` is what the panel shows, what the relay client reports, and
  * what the updater compares against. `MIN_VERSION` is the hard floor: a client
- * older than this is refused by a v4.0.2+ station relay (426), and this release
+ * older than this is refused by a v5.0.0+ station relay (426), and this release
  * itself renders only a "sealed" screen if it is ever built older than the floor.
  *
  * Keep this file dependency-free: station.js, relay.js and index.js all import it.
  *
  * @module dsh-deep-connect/version
  */
-export const PLUGIN_VERSION = '4.3.0';
+export const PLUGIN_VERSION = '5.0.0';
 /** Versions below this are refused by the station and sealed by the panel. */
-export const MIN_VERSION = '4.0.2';
+export const MIN_VERSION = '5.0.0';
 
 /** Numeric semver comparison; returns -1, 0 or 1. `v` prefixes are ignored. */
 export function compareVersion(a, b) {

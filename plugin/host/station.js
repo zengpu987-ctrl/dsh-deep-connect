@@ -28,9 +28,10 @@ import { networkInterfaces } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MIN_VERSION } from './version.js';
+import { PROTOCOL_VERSION } from './crypto.js';
 
 /** Protocol this station speaks. Old clients are refused below this. */
-export const STATION_PROTOCOL = 3;
+export const STATION_PROTOCOL = PROTOCOL_VERSION;
 /** Where the relay implementation lives inside the repository. */
 const RELAY_PATH = fileURLToPath(new URL('../../relay/relay.cjs', import.meta.url));
 

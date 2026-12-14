@@ -203,14 +203,19 @@ const SELF = {
   deviceId: 'dev-aaaa1111', name: 'MacBook Pro',
   fingerprint: '9f2c41d7a8b34e05c6d1f0a2b3c4d5e6f70819a2b3c4d5e6f708192a3b4c5d6',
   channelShort: '1a2b3c4d', relayUrl: 'wss://relay.example.com', connected: true, mode: 'account', shareMemory: true,
+  deviceModel: 'MacBook Pro · Apple M4', platform: 'macOS 26.5 · arm64', addedAt: 1790000000000,
+  memoryLimitBytes: 1073741824, memoryUsedBytes: 123456, allowRemote: true, autoAccount: false,
+  workspaces: [{ id: 'ws-self', path: '/Users/zp/.dsh/deepseek-web/workspace', title: 'DeepSeek Chat' }],
 };
 const PEER = {
   deviceId: 'dev-bbbb2222', name: 'Studio Mac', online: true, lastSeen: Date.now() - 120000,
   fingerprint: 'aa11bb22cc33dd44ee55ff6600112233445566778899aabbccddeeff00112233', sessionCount: 1, platform: 'darwin',
+  deviceModel: 'Studio Mac · Apple M3', addedAt: 1789000000000, allowRemote: true,
 };
 const OFFLINE_PEER = {
   deviceId: 'dev-cccc3333', name: 'Work Laptop', online: false, lastSeen: Date.now() - 3 * 86400000,
   fingerprint: '1122334455667788990011223344556677889900aabbccddeeff001122334455', sessionCount: 1,
+  deviceModel: 'ThinkPad X1 · Intel', addedAt: 1788000000000,
 };
 const LOCAL_SESSION = {
   ownerId: SELF.deviceId, ownerName: SELF.name, sessionId: 'session-local-1',
@@ -230,7 +235,7 @@ const OFFLINE_SESSION = {
   title: '离线机器的会话', updatedAt: Date.now() - 86400000, eventCount: 7,
   userPrompts: ['晚安'], tasks: { open: 0, done: 0, team: 0 }, live: false, isRemote: true,
 };
-const LIST_VALUE = { self: SELF, peers: [PEER, OFFLINE_PEER], sessions: [LOCAL_SESSION, REMOTE_SESSION, OFFLINE_SESSION], stats: { local: 1, remote: 2, peers: 2 }, version: '4.0.3', minVersion: '4.0.2' };
+const LIST_VALUE = { self: SELF, peers: [PEER, OFFLINE_PEER], sessions: [LOCAL_SESSION, REMOTE_SESSION, OFFLINE_SESSION], stats: { local: 1, remote: 2, peers: 2, memoryUsedBytes: 123456, memoryLimitBytes: 1073741824 }, version: '5.0.0', minVersion: '5.0.0' };
 const HISTORY_VALUE = {
   sessionId: REMOTE_SESSION.sessionId, deviceId: PEER.deviceId, title: REMOTE_SESSION.title,
   transcript: [
@@ -392,6 +397,8 @@ const first = await renderPanel(makeFetch());
 check('renders this device name', first.html.includes(SELF.name));
 check('renders a peer name', first.html.includes(PEER.name), first.html.slice(0, 160));
 check('renders the offline peer name', first.html.includes(OFFLINE_PEER.name));
+check('renders the auto-detected device models', first.html.includes(SELF.deviceModel) && first.html.includes(PEER.deviceModel));
+check('renders the 1 GiB memory space', first.html.includes('记忆空间') && first.html.includes('1.0 GB'));
 check('renders the relay URL and fingerprint', first.html.includes(SELF.relayUrl) && first.html.includes(SELF.fingerprint.slice(0, 24)));
 check('renders the connected dot + label', first.html.includes('dc_dot_connected') && first.html.includes('已连接'));
 check('renders local and remote session titles', first.html.includes(LOCAL_SESSION.title) && first.html.includes(REMOTE_SESSION.title));
@@ -417,6 +424,7 @@ peerItem?.props?.onClick({});
 await settle();
 const selectedHtml = serialize(first.renderer.render());
 check('selecting a device shows its command box', selectedHtml.includes('给这台设备发命令'));
+check('selecting a device shows its model and added date', selectedHtml.includes('设备型号') && selectedHtml.includes('Studio Mac · Apple M3') && selectedHtml.includes('添加日期'));
 check('selecting a device narrows the list to its sessions', selectedHtml.includes(REMOTE_SESSION.title) && !selectedHtml.includes(LOCAL_SESSION.title));
 const inheritButton = find(first.renderer.render(), (node) => node.type === 'button' && textOf(node) === '继承到本机');
 check('a remote row offers inherit here', inheritButton !== null);
@@ -497,6 +505,18 @@ await settle();
 const steerCall = globalThis.fetch.calls.find((b) => b.action === 'prompt' && b.mode === 'steer');
 check('插话 posts mode=steer', steerCall?.text === '插一句' && steerCall?.deviceId === PEER.deviceId, JSON.stringify(steerCall));
 
+/* ------------------------------------- 5b. continue in a chosen local workspace */
+const workspacePicker = find(first.renderer.render(), (node) => node.type === 'select' && node.props?.['aria-label'] === '接手到本机工作区');
+check('the remote reader offers a local workspace picker', workspacePicker !== null);
+workspacePicker?.props?.onChange?.({ target: { value: 'ws-self' } });
+first.renderer.render();
+const takeOverButton = find(first.renderer.render(), (node) => node.type === 'button' && textOf(node) === '接手并继续');
+check('the remote reader offers take-over-and-continue', takeOverButton !== null);
+takeOverButton?.props?.onClick?.({});
+await settle();
+const takeOverCall = globalThis.fetch.calls.filter((b) => b.action === 'inherit' && b.run === true).at(-1);
+check('take over posts inherit with run:true and the chosen workspace', takeOverCall?.workspaceId === 'ws-self' && takeOverCall?.deviceId === PEER.deviceId, JSON.stringify(takeOverCall));
+
 
 /* ---------------------------------------------------------------- 6. offline */
 const offline = await renderPanel(makeFetch());
@@ -567,6 +587,26 @@ await settle();
 const phoneHtml = serialize(withPhone.renderer.render());
 check('settings shows a scannable QR for phone access', phoneHtml.includes('api.qrserver.com') && phoneHtml.includes(encodeURIComponent('https://abc.trycloudflare.com/m/tok123/')), phoneHtml.slice(0, 200));
 
+/* --------------------------------------- 7b3. V5 same-account auto discovery */
+const autoPanel = await renderPanel(makeFetch({
+  listValue: {
+    ...LIST_VALUE,
+    self: { ...SELF, autoAccount: true, relayUrl: '', connected: false, discoveryUrl: 'https://ntfy.sh' },
+    peers: [],
+    sessions: [],
+    stats: { local: 0, remote: 0, peers: 0, memoryUsedBytes: 0, memoryLimitBytes: 1073741824 },
+    discovery: { enabled: true, endpoint: 'https://ntfy.sh', topic: 'dsh-dc-v5-0-0-test', connected: true, error: '', peers: 0 },
+  },
+}));
+const autoSettingsButton = find(autoPanel.tree, (node) => node.type === 'button' && textOf(node) === '设置');
+autoSettingsButton?.props?.onClick({});
+await settle();
+const autoSettingsHtml = serialize(autoPanel.renderer.render());
+const autoHeaderHtml = serialize(autoPanel.tree);
+check('auto mode says it is using an automatic relay', autoHeaderHtml.includes('自动中继') && autoHeaderHtml.includes('等待可用中继'));
+check('auto mode shows the same-account discovery card', autoSettingsHtml.includes('同账号自动互联') && autoSettingsHtml.includes('https://ntfy.sh'));
+check('auto mode hides the manual station block', !autoSettingsHtml.includes('一键生成中继站'));
+
 /* ------------------------------------------- 7c. sealed below the 4.0.2 floor */
 const sealedList = { ...LIST_VALUE, version: '4.0.1', minVersion: '4.0.2' };
 const sealed = await renderPanel(makeFetch({ listValue: sealedList }));
@@ -575,11 +615,10 @@ check('a build below the floor shows the sealed screen', sealedHtml.includes('�
 check('the sealed screen hides the panel', !sealedHtml.includes('data-dc="rail"'));
 check('the sealed screen names the upgrade command', sealedHtml.includes('dsh-deep-connect@v4.0.2/install.sh'));
 
-/* ------------------------------------------------ 7d. cosmic theme (4.3.0) */
-check('the panel carries a cosmic layer', first.html.includes('data-dc="cosmos"'));
-check('the cosmic layer is purely decorative', first.html.includes('aria-hidden="true"'));
-check('the cosmic layer never takes pointer events', /\.dc_cosmos\{[^}]*pointer-events:none/.test(internal.css));
-check('the star field respects reduced motion', /@media \(prefers-reduced-motion:reduce\)\{[^}]*dc_cosmos/.test(internal.css));
+/* ------------------------------------- 7d. V5 flat DSH style (no cosmic skin) */
+check('the old cosmic layer is gone', !first.html.includes('data-dc="cosmos"') && !/dc_cosmos/.test(internal.css));
+check('the skin uses DSH theme tokens without backdrop blur', /var\(--dsw-alias-bg-base\)/.test(internal.css) && !/backdrop-filter/.test(internal.css));
+check('the skin keeps the DSH-style device and memory pieces', /\.dc_devModel\{/.test(internal.css) && /\.dc_memoryUsage\{/.test(internal.css));
 
 /* ---------------------------------------------------------------- 8. errors */
 const down = await renderPanel(makeFetch({ networkFail: true }));
