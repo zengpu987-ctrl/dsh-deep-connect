@@ -92,6 +92,40 @@ function makeStubContext({ accountId, sessions, prompts, log }) {
   /** Every `create`/`selectModel` call the plugin made on this Host. */
   const creates = [];
   const models = [];
+  /** Mutable DSH account state so a test can sign out, sign in, or switch account. */
+  const accountState = { id: accountId, waiters: new Set() };
+  const accountUpdate = () => ({
+    type: 'credentials-changed',
+    state: { status: accountState.id === undefined ? 'signed-out' : 'credential-stored' },
+  });
+  function setAccount(nextId) {
+    accountState.id = nextId;
+    const event = accountUpdate();
+    for (const waiter of [...accountState.waiters]) {
+      accountState.waiters.delete(waiter);
+      waiter(event);
+    }
+  }
+  async function* watchAccount(signal) {
+    yield { type: 'snapshot', state: { status: accountState.id === undefined ? 'signed-out' : 'credential-stored' } };
+    for (;;) {
+      if (signal?.aborted) return;
+      const event = await new Promise((resolve) => {
+        if (signal?.aborted) {
+          resolve(undefined);
+          return;
+        }
+        const onAbort = () => resolve(undefined);
+        signal?.addEventListener?.('abort', onAbort, { once: true });
+        accountState.waiters.add((value) => {
+          signal?.removeEventListener?.('abort', onAbort);
+          resolve(value);
+        });
+      });
+      if (event === undefined || signal?.aborted) return;
+      yield event;
+    }
+  }
   /** Sessions the plugin itself wrote (inheritance lands here). */
   const written = [];
   const services = {
@@ -147,7 +181,10 @@ function makeStubContext({ accountId, sessions, prompts, log }) {
       },
     },
     deepseekAccount: {
-      getProfile: async () => (accountId === undefined ? null : { status: 'ready', value: { id: accountId, name: '测试账号', contact: null } }),
+      getProfile: async () => (accountState.id === undefined ? null : { status: 'ready', value: { id: accountState.id, name: '测试账号', contact: null } }),
+      getState: async () => ({ status: accountState.id === undefined ? 'signed-out' : 'credential-stored', links: {}, attempt: null }),
+      getDeviceIdentity: async () => ({ deviceId: 'dev-stub', userId: accountState.id, osVersion: 'test' }),
+      watch: watchAccount,
     },
     // The asking machine picks the target's workspace and the model strength, so
     // these records prove what actually crossed the wire.
@@ -227,7 +264,7 @@ function makeStubContext({ accountId, sessions, prompts, log }) {
       return undefined;
     },
   };
-  return { ctx, routes, listeners, services, written, creates, models, attached };
+  return { ctx, routes, listeners, services, written, creates, models, attached, setAccount, accountState };
 }
 
 /* ------------------------------- run ------------------------------- */
@@ -291,6 +328,7 @@ try {
     return value.peers.some((p) => p.online) && value.sessions.some((s) => s.isRemote) ? value : undefined;
   }, { what: "B to see A's session index" });
   check(listB.self.fingerprint === listA.self.fingerprint, `both machines derived the same key fingerprint (${listA.self.fingerprint})`);
+  check(listA.self.signedIn === true && listA.self.keySource === 'account', 'the same DSH account is the only key: no passphrase or invite token is involved');
   check(listB.peers.length === 1 && listB.peers[0].online === true, 'B sees exactly one online peer');
   const remoteRows = listB.sessions.filter((s) => s.isRemote);
   check(remoteRows.length === 2, "A's two sessions arrived in B's list");
@@ -646,22 +684,40 @@ try {
   const afterMobile = await apiA.command({ action: 'list' });
   check(afterMobile.mobile.enabled === false, 'phone access can be switched off again');
 
-  section('settings round-trip');
+  section('account-only login (v5.5.0): no passphrase, sign-out/sign-in follows DSH');
   const configured = await apiB.command({ action: 'configure', deviceName: 'B 机（改名）', secret: 'my-shared-passphrase' });
   check(configured.self.name === 'B 机（改名）', 'the display name persisted');
-  await until(async () => {
+  check(configured.self.keySource === 'account' && configured.self.fingerprint === listA.self.fingerprint, 'a passphrase patch is ignored: the key stays derived from the DeepSeek account');
+  check(apiB.store.getConfig().secret === undefined, 'the legacy passphrase field is not kept in config');
+
+  hostB.setAccount(undefined);
+  const signedOut = await until(async () => {
     const value = await apiB.command({ action: 'list' });
-    return value.self.fingerprint !== '' && value.self.keySource === 'passphrase' ? value : undefined;
-  }, { what: 'B to switch to the passphrase key' });
-  const passphraseList = await apiB.command({ action: 'list' });
-  check(passphraseList.self.keySource === 'passphrase', 'the key source is reported as passphrase');
-  check(passphraseList.self.fingerprint !== listA.self.fingerprint, 'switching to a passphrase changes the key (so the old room no longer opens)');
-  await apiB.command({ action: 'configure', secret: '' });
+    return value.self.signedIn === false ? value : undefined;
+  }, { what: 'B to notice that DSH signed out' });
+  check(signedOut.self.keySource === undefined && signedOut.self.fingerprint === '', 'signing out of DSH clears the DeepConnect key');
+  check(signedOut.self.connected === false, 'signing out of DSH stops the relay connection');
+
+  hostB.setAccount('acct-shared-7f3a');
+  const signedBackIn = await until(async () => {
+    const value = await apiB.command({ action: 'list' });
+    return value.self.signedIn === true && value.self.connected === true && value.self.fingerprint === listA.self.fingerprint ? value : undefined;
+  }, { what: 'B to sign back in when DSH signs in again' });
+  check(signedBackIn.self.keySource === 'account', 'signing in to DSH signs in to DeepConnect with no key input and no manual reconnect');
+
+  hostB.setAccount('acct-other-account');
+  const switched = await until(async () => {
+    const value = await apiB.command({ action: 'list' });
+    return value.self.keySource === 'account' && value.self.fingerprint !== listA.self.fingerprint ? value : undefined;
+  }, { what: 'B to move to the other account room' });
+  check(switched.self.fingerprint !== listA.self.fingerprint, 'a different DeepSeek account derives a different room key');
+
+  hostB.setAccount('acct-shared-7f3a');
   const restored = await until(async () => {
     const value = await apiB.command({ action: 'list' });
-    return value.self.keySource === 'account' ? value : undefined;
-  }, { what: 'B to fall back to the account key' });
-  check(restored.self.fingerprint === listA.self.fingerprint, 'clearing the passphrase restores the account-derived key');
+    return value.self.keySource === 'account' && value.self.connected === true && value.self.fingerprint === listA.self.fingerprint ? value : undefined;
+  }, { what: 'B to restore the shared account room' });
+  check(restored.self.fingerprint === listA.self.fingerprint, 'returning to the same DeepSeek account restores the same DeepConnect room');
 } catch (error) {
   failures.push(`unexpected failure: ${error instanceof Error ? error.message : String(error)}`);
   console.log(`\n!! ${error instanceof Error ? error.stack : String(error)}`);

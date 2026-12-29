@@ -66,6 +66,7 @@ const make = (deviceId, options = {}) => new AccountDiscovery({
   key: options.key ?? key,
   deviceId,
   version: options.version ?? PLUGIN_VERSION,
+  protocol: options.protocol ?? PROTOCOL_VERSION,
   getPresence: () => ({
     deviceId,
     name: `测试机 ${deviceId}`,
@@ -98,7 +99,7 @@ a.start();
 b.start();
 const connected = await until(() => a.connected && b.connected);
 check(connected, 'both discovery clients subscribe to the account topic');
-check(a.topic === b.topic && a.topic.includes('v5-0-0'), 'same version + same account derives the same topic');
+check(a.topic === b.topic && a.topic.includes('p4') && !a.topic.includes(PLUGIN_VERSION.replace(/\./g, '-')), 'same account + same protocol derives the same topic, independent of the plugin version string');
 
 a.refresh();
 b.refresh();
@@ -120,17 +121,32 @@ await new Promise((resolve) => setTimeout(resolve, 600));
 check(!received.get('dev-a')?.has('dev-c'), 'a device with a different key cannot open presences');
 check(!received.get('dev-c')?.has('dev-a'), 'a wrong-key device receives no readable presence');
 
-const oldVersion = make('dev-d', { version: '4.3.0' });
-oldVersion.start();
-await until(() => oldVersion.connected);
+// A different plugin build that speaks the same protocol belongs to the same room:
+// the promise is "same DeepSeek account + plugin installed", not "identical version".
+const otherBuild = make('dev-d', { version: '5.4.0' });
+otherBuild.start();
+await until(() => otherBuild.connected);
 await new Promise((resolve) => setTimeout(resolve, 300));
-check(oldVersion.topic !== a.topic, 'a different plugin version subscribes to a different topic');
-check(!received.get('dev-a')?.has('dev-d'), 'different plugin versions never pair');
+check(otherBuild.topic === a.topic, 'another build on the same protocol subscribes to the same account topic');
+a.refresh();
+b.refresh();
+otherBuild.refresh();
+const crossVersion = await until(() => received.get('dev-a')?.has('dev-d') && received.get('dev-d')?.has('dev-a'));
+check(crossVersion, 'same-account devices on different plugin versions but the same protocol pair');
+
+// A different wire protocol cannot be in the same room even with the same account.
+const otherProtocol = make('dev-e', { protocol: 3 });
+otherProtocol.start();
+await until(() => otherProtocol.connected);
+await new Promise((resolve) => setTimeout(resolve, 300));
+check(otherProtocol.topic !== a.topic, 'a different protocol subscribes to a different topic');
+check(!received.get('dev-a')?.has('dev-e'), 'different protocols never pair');
 
 a.stop();
 b.stop();
 wrongKey.stop();
-oldVersion.stop();
+otherBuild.stop();
+otherProtocol.stop();
 const closing = new Promise((resolve) => server.close(resolve));
 server.closeAllConnections?.();
 await closing;

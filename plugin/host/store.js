@@ -3,7 +3,7 @@
  *
  * Layout under `<root>` (default `~/.dsh/deep-connect`):
  *
- *   config.json                     relay URL, token, optional passphrase, toggles
+ *   config.json                     relay URL, token, toggles (no user key: v5.5 signs in with the DSH account)
  *   identity.json                   this machine's stable device id + display name
  *   peers.json                      the channel's roster, as last heard from the relay
  *   index/<deviceId>.json           each peer's advertised session index
@@ -104,6 +104,16 @@ export class DeepConnectStore {
     this.loaded = true;
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     this.config = (await readJson(this.configPath)) ?? {};
+    // v5.5: a user-entered passphrase is no longer part of DeepConnect. Purge it
+    // from configs written by older builds so no stale secret lingers on disk.
+    let purgedLegacySecret = false;
+    for (const legacy of ['secret', 'passphrase']) {
+      if (legacy in this.config) {
+        delete this.config[legacy];
+        purgedLegacySecret = true;
+      }
+    }
+    if (purgedLegacySecret) await writeJson(this.configPath, this.config);
     this.identity = (await readJson(this.identityPath)) ?? {};
     this.peers = Array.isArray((await readJson(this.peersPath))?.peers) ? (await readJson(this.peersPath)).peers : [];
     this.outbox = Array.isArray((await readJson(this.outboxPath))?.items) ? (await readJson(this.outboxPath)).items : [];
@@ -179,15 +189,14 @@ export class DeepConnectStore {
     return {
       relayUrl: String(this.config.relayUrl ?? ''),
       token: String(this.config.token ?? ''),
-      secret: String(this.config.secret ?? ''),
       deviceName: String(this.config.deviceName ?? this.identity.name ?? ''),
       autoConnect: this.config.autoConnect !== false,
       autoIndex: this.config.autoIndex !== false,
       shareMemory: this.config.shareMemory !== false,
       mobileEnabled: this.config.mobileEnabled === true,
       mobileToken: String(this.config.mobileToken ?? ''),
-      // V5: same-account discovery is the default; manual stations stay as a
-      // fallback for deployments that pin a relay in the Loader row.
+      // V5.5: the signed-in DeepSeek account is always the room; a relay pinned
+      // in the Loader row only replaces automatic relay election.
       autoAccount: this.config.autoAccount !== false,
       discoveryUrl: String(this.config.discoveryUrl ?? ''),
       allowRemote: this.config.allowRemote !== false,
@@ -207,7 +216,7 @@ export class DeepConnectStore {
   async setConfig(patch) {
     return this.#serial(async () => {
       const next = { ...this.config };
-      for (const key of ['relayUrl', 'token', 'secret', 'deviceName', 'stationUrl', 'stationToken', 'stationRole', 'latestVersion', 'discoveryUrl']) {
+      for (const key of ['relayUrl', 'token', 'deviceName', 'stationUrl', 'stationToken', 'stationRole', 'latestVersion', 'discoveryUrl']) {
         if (patch[key] !== undefined) next[key] = String(patch[key]);
       }
       for (const key of ['autoConnect', 'autoIndex', 'shareMemory', 'mobileEnabled', 'autoAccount', 'allowRemote']) {

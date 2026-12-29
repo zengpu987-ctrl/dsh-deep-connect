@@ -12,8 +12,9 @@ Deep Connect 的中继是一个**哑路由器**：它只知道 `channel`（账�
 | 想让它长在云端、自己不维护机器 | [Cloudflare Workers](cloudflare/) | Cloudflare 账号（免费档够用） |
 | 已经在用 Deno | [Deno Deploy](deno/) | Deno 账号（有坑，见文档末尾） |
 
-协议在三条路里完全一致，所以**随时可以换**：换完在两台机器的面板里改一下中继地址即可，
-密钥和 channel 不变，不需要重新配对。
+协议在三条路里完全一致，所以**随时可以换**：在每台机器的 Loader 行把
+`relayUrl` 指向新地址（或设 `DSH_DEEP_CONNECT_RELAY` 后重启）即可。账号与
+channel 不变，不需要重新配对，也不需要任何密钥。
 
 ---
 
@@ -35,9 +36,10 @@ Point every DSH at one of these:
   other machines  http://172.20.10.12:8790
 ```
 
-然后**在每台机器上**打开 Deep Connect 面板 → 设置 → 填「中继地址」→ 保存。
-两台机器显示的**密钥指纹必须一致**；不一致说明它们没有推算出同一把密钥
-（通常是没有登录同一个 DeepSeek 账号，或者口令填得不一样）。
+然后在**每台机器上**把 profile 中 `deep-connect` 行的 `relayUrl` 指向这个地址
+（或设置环境变量 `DSH_DEEP_CONNECT_RELAY` 后重启 Harness）。只要每台设备的
+DSH 登录的是**同一个 DeepSeek 账号**，Deep Connect 就会自动用该账号登录并进入
+同一个房间——不需要密钥、口令或邀请链接。
 
 停止：`kill $(cat ~/.dsh/deep-connect-relay/relay.pid)`
 看日志：`tail -f ~/.dsh/deep-connect-relay/relay.log`
@@ -51,7 +53,8 @@ STATE_DIR=/var/lib/dc ./relay/install.sh  # 换状态目录
 ./relay/install.sh --public               # 同时打印公网 IP 和隧道建议
 ```
 
-设了 `RELAY_TOKEN` 的话，每台机器的面板「访问令牌」里要填**同一个**值。
+设了 `RELAY_TOKEN` 的话，在每台机器的 Loader 行把 `token` 填成**同一个**值
+（它只是中继的传输访问令牌，与 Deep Connect 登录无关）。
 
 ### 开机自启（macOS）
 
@@ -161,7 +164,7 @@ npx wrangler deploy
 ## 安全边界
 
 - **channel = SHA-256(账号 id)**，中继只见到这 64 位十六进制串，见不到账号 id。
-- **密钥在自己机器上推导**（`PBKDF2(账号 id 或你的口令)`），从不上传。
+- **密钥在自己机器上推导**（`PBKDF2(账号 id)`，v5.5.0 起不再有口令模式），从不上传。
 - 每帧 **AES-256-GCM**，随机 nonce，并把 `信封 id | 发件人 | 收件人 | 协议版本` 作为
   AAD 一起鉴权——中继想在传输中改收件人，标签校验就会失败。
 - 中继**能**看到的是：有多少台设备在线、设备名、信封大小和时间。这些是路由必需的元数据。

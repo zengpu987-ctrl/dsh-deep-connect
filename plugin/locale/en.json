@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Deep Connect",
-    "description": "DSH installs signed in to the same DeepSeek account meet through a cloud relay: each sees the others' conversations and task boards, any conversation can be read in full, and a new message can be handed back to the machine that owns it. The relay sees ciphertext only."
+    "description": "v5.5.0 Ink: any device whose DSH is signed in to the same DeepSeek account signs in to the same Deep Connect automatically with this plugin installed — no key, passphrase or invite link. Conversations and tasks are shared through a relay that only sees ciphertext."
   }
 }

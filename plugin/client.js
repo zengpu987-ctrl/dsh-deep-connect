@@ -370,8 +370,10 @@ function compareVersions(a, b) {
 		 * yet"; an empty relay URL is the one state the reply describes explicitly.
 		 */
 		function connectionState(self, pending, everLoaded) {
-			if (self !== null && (typeof self.relayUrl !== 'string' || self.relayUrl === '')) return 'unconfigured';
+			if (self !== null && self.signedIn === false) return 'signedOut';
 			if (pending) return 'connecting';
+			if (self !== null && self.autoAccount === true && (typeof self.relayUrl !== 'string' || self.relayUrl === '')) return 'connecting';
+			if (self !== null && (typeof self.relayUrl !== 'string' || self.relayUrl === '')) return 'unconfigured';
 			if (self !== null && self.connected === true) return 'connected';
 			if (self !== null) return 'offline';
 			return everLoaded ? 'offline' : 'connecting';
@@ -379,7 +381,7 @@ function compareVersions(a, b) {
 
 		/** Dictionary keys of the four connection states. */
 		const STATE_KEYS = {
-			connected: 'stateConnected', connecting: 'stateConnecting', offline: 'stateOffline', unconfigured: 'stateUnconfigured',
+			connected: 'stateConnected', connecting: 'stateConnecting', offline: 'stateOffline', unconfigured: 'stateUnconfigured', signedOut: 'stateSignedOut',
 		};
 		/** Dictionary keys of the transcript's turn roles (anything else is `system`). */
 		const ROLE_KEYS = {
@@ -392,7 +394,7 @@ function compareVersions(a, b) {
 		const zh = {
 			panel: 'Deep Connect',
 			title: 'Deep Connect 互联',
-			subtitle: '同一账号的多台机器互见会话，中继只见密文',
+			subtitle: '登录同一个 DeepSeek 账号、装上插件就互联；中继只见密文',
 			refresh: '刷新',
 			reconnect: '重新连接',
 			settings: '设置',
@@ -404,6 +406,17 @@ function compareVersions(a, b) {
 			stateConnecting: '正在连接',
 			stateOffline: '未连接',
 			stateUnconfigured: '未配置',
+			stateSignedOut: '未登录账号',
+			account: 'DeepSeek 账号',
+			accountSignedIn: '已登录 · 自动加入',
+			accountIdSignedIn: '当前登录：{name}',
+			accountSignedOut: '未登录 DeepSeek 账号',
+			inkBadge: 'Ink',
+			inkHint: 'Ink 主题',
+			signedOutTitle: '请先登录 DeepSeek 账号',
+			signedOutBody: '在 DSH 登录 DeepSeek 账号后，本机会自动登录 DeepConnect；不需要密钥、口令或邀请链接。另一台设备只要也在 DSH 登录同一个账号并安装了本插件，就会出现在这里。',
+			accountLoginHint: 'DeepConnect 的登录方式就是 DSH 的 DeepSeek 账号：只要不同设备的 DSH 登录同一个账号并安装本插件，就会自动进入同一个 DeepConnect，无需任何密钥。',
+			settingsNoticeAccount: '账号就是通行证：加解密密钥由当前 DeepSeek 账号在本机派生，从不上传；同一账号的设备自动得到同一把密钥。',
 			thisDevice: '本机',
 			nameFallback: '未命名',
 			fingerprint: '密钥指纹',
@@ -412,7 +425,7 @@ function compareVersions(a, b) {
 			relayUnset: '未设置中继地址',
 			statsLine: '本机 {local} · 远端 {remote} · 设备 {peers}',
 			devices: '设备',
-			devicesEmpty: '还没有发现其他设备。两台机器都填好同一个中继地址、并登录同一个 DeepSeek 账号后，这里会出现对方。',
+			devicesEmpty: '还没有发现其他设备。只要两台设备的 DSH 都登录同一个 DeepSeek 账号并安装本插件，就会自动出现在这里。',
 			online: '在线',
 			offline: '离线',
 			lastSeen: '最近在线 {time}',
@@ -508,7 +521,7 @@ function compareVersions(a, b) {
 			updateUnknown: '暂时无法检查更新（{error}）',
 			updateCopy: '复制命令',
 			railTitle: '设备',
-			railHint: '点设备卡片查看它上面的任务；开关控制本机是否把对话正文共享给中继站。',
+			railHint: '点设备卡片查看它上面的任务；开关控制本机是否把对话正文共享给同账号设备。',
 			memoryShare: '记忆共享',
 			memoryOff: '未共享',
 			memoryOnHint: '本机对话正文会同步给同账号设备，并允许它们继承。',
@@ -519,16 +532,16 @@ function compareVersions(a, b) {
 			deviceAddedAt: '添加日期',
 			devicePlatform: '系统',
 			settingsAutoAccount: '同账号自动互联',
-			settingsAutoAccountHint: '登录同一个 DeepSeek 账号并安装同一版本后自动发现；默认开启。关闭后可使用手动中继站。',
+			settingsAutoAccountHint: 'DeepConnect 始终使用当前登录的 DeepSeek 账号作为登录方式。',
 			settingsAllowRemote: '允许远程协助',
 			settingsAllowRemoteHint: '允许同账号设备控制本机对话、插话和发命令；关闭后拒绝远端输入。',
 			autoDiscoveryTitle: '同账号自动互联',
 			autoDiscoveryWaiting: '正在自动发现同账号设备…',
 			autoDiscoveryConnected: '已连接自动发现',
 			autoDiscoveryError: '自动发现不可用：{error}',
-			autoDiscoveryHint: '两台机器登录同一个 DeepSeek 账号、安装同一版本 Deep Connect 即可互联，无需手动粘贴中继站链接。',
+			autoDiscoveryHint: '只要不同设备的 DSH 登录同一个 DeepSeek 账号并安装 Deep Connect，就会自动发现并连到一起——无需密钥、口令或邀请链接。',
 			autoDiscoveryEndpoint: '发现服务',
-			autoDiscoveryPeers: '已发现 {n} 台同版本设备',
+			autoDiscoveryPeers: '已发现 {n} 台同账号设备',
 			autoRelay: '自动中继',
 			autoRelayWaiting: '等待可用中继',
 			remoteAssist: '远程协助',
@@ -604,7 +617,7 @@ function compareVersions(a, b) {
 		const en = {
 			panel: 'Deep Connect',
 			title: 'Deep Connect',
-			subtitle: 'Machines on one account see each other; the relay sees ciphertext',
+			subtitle: 'Same DeepSeek account + this plugin = connected; the relay sees ciphertext',
 			refresh: 'Refresh',
 			reconnect: 'Reconnect',
 			settings: 'Settings',
@@ -616,6 +629,17 @@ function compareVersions(a, b) {
 			stateConnecting: 'Connecting',
 			stateOffline: 'Offline',
 			stateUnconfigured: 'Not configured',
+			stateSignedOut: 'No account',
+			account: 'DeepSeek account',
+			accountSignedIn: 'signed in · auto-joined',
+			accountIdSignedIn: 'Signed in as {name}',
+			accountSignedOut: 'Not signed in to DeepSeek',
+			inkBadge: 'Ink',
+			inkHint: 'Ink theme',
+			signedOutTitle: 'Sign in to DeepSeek first',
+			signedOutBody: 'After DSH signs in to a DeepSeek account, this machine joins DeepConnect automatically — no key, passphrase or invite link. Any other device signed in to the same account with this plugin installed appears here.',
+			accountLoginHint: 'DeepConnect signs in with the DSH DeepSeek account: as long as every device is signed in to the same account and has this plugin installed, they land in the same DeepConnect — no key needed.',
+			settingsNoticeAccount: 'Your account is the credential: the encryption key is derived locally from the signed-in DeepSeek account and never uploaded; same-account devices derive the same key.',
 			thisDevice: 'This machine',
 			nameFallback: 'Untitled',
 			fingerprint: 'Key fingerprint',
@@ -624,7 +648,7 @@ function compareVersions(a, b) {
 			relayUnset: 'No relay URL yet',
 			statsLine: '{local} local · {remote} remote · {peers} devices',
 			devices: 'Devices',
-			devicesEmpty: 'No other device yet. Give both machines the same relay URL and sign both in to the same DeepSeek account, and the other one appears here.',
+			devicesEmpty: 'No other device yet. As soon as both machines sign in to the same DeepSeek account and have this plugin installed, they appear here automatically.',
 			online: 'Online',
 			offline: 'Offline',
 			lastSeen: 'last seen {time}',
@@ -720,7 +744,7 @@ function compareVersions(a, b) {
 			updateUnknown: 'Could not check for updates ({error})',
 			updateCopy: 'Copy command',
 			railTitle: 'Devices',
-			railHint: 'Pick a device to see its tasks; the switch controls whether this machine shares conversation bodies with the station.',
+			railHint: 'Pick a device to see its tasks; the switch controls whether this machine shares conversation bodies with same-account devices.',
 			memoryShare: 'Share memory',
 			memoryOff: 'not shared',
 			memoryOnHint: 'This machine shares conversation bodies with same-account devices and allows inheritance.',
@@ -731,16 +755,16 @@ function compareVersions(a, b) {
 			deviceAddedAt: 'Added',
 			devicePlatform: 'System',
 			settingsAutoAccount: 'Auto-connect on the same account',
-			settingsAutoAccountHint: 'Devices signed in to the same DeepSeek account and running the same version find each other automatically. Disable to use a manual station.',
+			settingsAutoAccountHint: 'DeepConnect always signs in with the signed-in DeepSeek account.',
 			settingsAllowRemote: 'Allow remote assistance',
 			settingsAllowRemoteHint: 'Same-account devices may control conversations on this machine and send it commands. Off refuses all remote input.',
 			autoDiscoveryTitle: 'Same-account discovery',
 			autoDiscoveryWaiting: 'Looking for same-account devices…',
 			autoDiscoveryConnected: 'Discovery connected',
 			autoDiscoveryError: 'Discovery unavailable: {error}',
-			autoDiscoveryHint: 'Two machines signed in to the same DeepSeek account and running the same Deep Connect version connect automatically — no station link needed.',
+			autoDiscoveryHint: 'Every device signed in to the same DeepSeek account with Deep Connect installed finds and connects to the others automatically — no key, passphrase or invite link.',
 			autoDiscoveryEndpoint: 'Discovery service',
-			autoDiscoveryPeers: '{n} same-version devices found',
+			autoDiscoveryPeers: '{n} same-account devices found',
 			autoRelay: 'Auto relay',
 			autoRelayWaiting: 'waiting for a relay',
 			remoteAssist: 'Remote assistance',
@@ -1066,12 +1090,10 @@ function compareVersions(a, b) {
 				const body = { action: 'configure' };
 				if (typeof patch?.relayUrl === 'string') body.relayUrl = patch.relayUrl;
 				if (typeof patch?.token === 'string' && patch.token !== '') body.token = patch.token;
-				if (typeof patch?.secret === 'string' && patch.secret !== '') body.secret = patch.secret;
 				if (typeof patch?.deviceName === 'string') body.deviceName = patch.deviceName;
 				if (typeof patch?.autoIndex === 'boolean') body.autoIndex = patch.autoIndex;
 				if (typeof patch?.autoConnect === 'boolean') body.autoConnect = patch.autoConnect;
 				if (typeof patch?.shareMemory === 'boolean') body.shareMemory = patch.shareMemory;
-				if (typeof patch?.autoAccount === 'boolean') body.autoAccount = patch.autoAccount;
 				if (typeof patch?.allowRemote === 'boolean') body.allowRemote = patch.allowRemote;
 				if (typeof patch?.discoveryUrl === 'string') body.discoveryUrl = patch.discoveryUrl;
 				store.update((draft) => { draft.pending = true; });
@@ -1505,31 +1527,22 @@ function compareVersions(a, b) {
 		}
 
 		/**
-		 * The settings section, rendered inline so the unconfigured empty state
-		 * can offer exactly the same fields without a second implementation.
+		 * The settings section, rendered inline so the signed-out empty state can
+		 * offer the same account-first fields without a second implementation.
+		 * There is no passphrase, token or invite-link input: v5.5 signs in with
+		 * the DSH DeepSeek account alone.
 		 */
-		function SettingsSection({ t, self, station, discovery, update, version, mobile, pending, onSave, onGenerate, onJoin, onStop, onCheckUpdate, onInstallUpdate, onToggleMobile, onLeaveStation }) {
+		function SettingsSection({ t, self, discovery, update, version, mobile, pending, onSave, onCheckUpdate, onInstallUpdate, onToggleMobile }) {
 			const [deviceName, setDeviceName] = React.useState(typeof self?.name === 'string' ? self.name : '');
 			const [autoIndex, setAutoIndex] = React.useState(true);
 			const [autoConnect, setAutoConnect] = React.useState(true);
-			const [autoAccount, setAutoAccount] = React.useState(self?.autoAccount === true);
 			const [allowRemote, setAllowRemote] = React.useState(self?.allowRemote !== false);
 			// The Host snapshot can arrive after this component mounted (the first
-			// list call is async), so follow the authoritative flags when they change
-			// instead of freezing whatever the first render happened to see.
-			React.useEffect(() => {
-				setAutoAccount(self?.autoAccount === true);
-			}, [self?.autoAccount]);
+			// list call is async), so follow the authoritative flag when it changes.
 			React.useEffect(() => {
 				setAllowRemote(self?.allowRemote !== false);
 			}, [self?.allowRemote]);
-			const [joinLink, setJoinLink] = React.useState('');
 			const [copied, setCopied] = React.useState('');
-			const fingerprint = typeof self?.fingerprint === 'string' ? self.fingerprint : '';
-			const link = typeof station?.link === 'string' ? station.link : '';
-			const role = typeof station?.role === 'string' ? station.role : '';
-			const running = station?.running === true;
-			const reach = station?.public === true ? t('stationPublic') : t('stationLan');
 			const copy = async (text, key) => {
 				try {
 					await navigator.clipboard.writeText(text);
@@ -1539,57 +1552,30 @@ function compareVersions(a, b) {
 				}
 			};
 			const updateOutdated = update?.outdated === true;
+			const signedIn = self?.signedIn !== false;
+			const accountName = typeof self?.accountName === 'string' ? self.accountName : '';
 			return h(
 				'section',
 				{ className: 'dc_settings', 'data-dc': 'settings' },
 				h('h2', { className: 'dc_sectionTitle' }, t('settingsTitle')),
 				div(
-					'dc_settingsRow',
-					el(Toggle, { t, name: 'settingsAutoAccount', hint: 'settingsAutoAccountHint', value: autoAccount, onChange: setAutoAccount }),
-					el(Toggle, { t, name: 'settingsAllowRemote', hint: 'settingsAllowRemoteHint', value: allowRemote, onChange: setAllowRemote }),
+					'dc_accountCard',
+					span('dc_fieldLabel', t('account')),
+					span('dc_accountState', signedIn ? (accountName !== '' ? t('accountIdSignedIn').replace('{name}', accountName) : t('accountSignedIn')) : t('accountSignedOut')),
+					para('dc_fieldHint', t('accountLoginHint')),
 				),
-				autoAccount
-					? div(
-						'dc_auto',
-						h('h3', { className: 'dc_stationTitle' }, t('autoDiscoveryTitle'), span('dc_badge', `v${version ?? ''}`, { title: t('proBadge') })),
-						para('dc_fieldHint', t('autoDiscoveryHint')),
-						div(
-							'dc_deviceMeta',
-							span(null, t('autoDiscoveryPeers').replace('{n}', String(count(discovery?.peers)))),
-							span('dc_mono', String(discovery?.endpoint ?? self?.discoveryUrl ?? 'https://ntfy.sh'), { title: String(discovery?.endpoint ?? '') }),
-							span(null, discovery?.connected === true ? t('autoDiscoveryConnected') : t('autoDiscoveryWaiting')),
-						),
-						discovery?.error !== undefined && discovery?.error !== '' ? para('dc_errorText', t('autoDiscoveryError').replace('{error}', String(discovery.error))) : null,
-					)
-					: div(
-					'dc_station',
-					h('h3', { className: 'dc_stationTitle' }, t('stationTitle'), span('dc_badge', `v${version ?? ''}`, { title: t('proBadge') })),
-					para('dc_fieldHint', t('stationIntro')),
-					link === ''
-						? button('dc_primary', pending ? t('stationGenerating') : t('stationGenerate'), () => void onGenerate(), { disabled: pending })
-						: div(
-							'dc_stationLink',
-							span('dc_fieldLabel', t('stationLink')),
-							h('input', { className: 'dc_input dc_mono', type: 'text', value: link, readOnly: true, 'aria-label': t('stationLink') }),
-							div(
-								'dc_stationRow',
-								button('dc_ghost', copied === 'link' ? t('stationCopied') : t('stationCopy'), () => void copy(link, 'link')),
-								role === 'host' && running ? button('dc_ghost', t('stationStop'), () => void onStop()) : null,
-								link === '' ? null : button('dc_ghost', t('stationLeave'), () => void onLeaveStation(), { title: t('stationLeaveHint') }),
-								span('dc_fieldHint', reach),
-							),
-						),
-					link === '' ? para('dc_fieldHint', t('stationHint')) : null,
-					h('h3', { className: 'dc_stationTitle' }, t('stationJoinTitle')),
+				div('dc_settingsRow', el(Toggle, { t, name: 'settingsAllowRemote', hint: 'settingsAllowRemoteHint', value: allowRemote, onChange: setAllowRemote })),
+				div(
+					'dc_auto',
+					h('h3', { className: 'dc_stationTitle' }, t('autoDiscoveryTitle'), span('dc_badge', `v${version ?? ''}`)),
+					para('dc_fieldHint', t('autoDiscoveryHint')),
 					div(
-						'dc_stationRow',
-						h('input', {
-							className: 'dc_input', type: 'text', value: joinLink,
-							placeholder: t('stationJoinPlaceholder'), 'aria-label': t('stationJoinTitle'),
-							onChange: (event) => setJoinLink(event.target.value),
-						}),
-						button('dc_primary', pending ? t('stationJoining') : t('stationJoin'), () => void onJoin(joinLink), { disabled: pending || joinLink.trim() === '' }),
+						'dc_deviceMeta',
+						span(null, t('autoDiscoveryPeers').replace('{n}', String(count(discovery?.peers)))),
+						span('dc_mono', String(discovery?.endpoint ?? self?.discoveryUrl ?? 'https://ntfy.sh'), { title: String(discovery?.endpoint ?? '') }),
+						span(null, discovery?.connected === true ? t('autoDiscoveryConnected') : t('autoDiscoveryWaiting')),
 					),
+					discovery?.error !== undefined && discovery?.error !== '' ? para('dc_errorText', t('autoDiscoveryError').replace('{error}', String(discovery.error))) : null,
 				),
 				div('dc_settingsGrid', el(Field, { t, name: 'settingsDeviceName', hint: 'settingsDeviceNameHint', value: deviceName, onChange: setDeviceName })),
 				div(
@@ -1597,7 +1583,7 @@ function compareVersions(a, b) {
 					el(Toggle, { t, name: 'settingsAutoIndex', hint: 'settingsAutoIndexHint', value: autoIndex, onChange: setAutoIndex }),
 					el(Toggle, { t, name: 'settingsAutoConnect', hint: 'settingsAutoConnectHint', value: autoConnect, onChange: setAutoConnect }),
 				),
-				div('dc_settingsRow dc_settingsRowEnd', button('dc_primary', pending ? t('saving') : t('save'), () => onSave({ deviceName, autoIndex, autoConnect, autoAccount, allowRemote }), { disabled: pending })),
+				div('dc_settingsRow dc_settingsRowEnd', button('dc_primary', pending ? t('saving') : t('save'), () => onSave({ deviceName, autoIndex, autoConnect, allowRemote }), { disabled: pending })),
 				h('h3', { className: 'dc_stationTitle' }, t('updateTitle')),
 				updateOutdated
 					? div(
@@ -1640,12 +1626,7 @@ function compareVersions(a, b) {
 						button('dc_ghost', t('mobileEnable'), () => void onToggleMobile?.(true), { disabled: pending }),
 					),
 				para('dc_note', t('settingsCipher')),
-				h(
-					'p',
-					{ className: 'dc_note dc_noteStrong' },
-					`${t('settingsNotice')} `,
-					fingerprint === '' ? null : span('dc_mono dc_fingerprint', fingerprint, { 'data-dc': 'fingerprint', title: fingerprint }),
-				),
+				para('dc_note dc_noteStrong', t('settingsNoticeAccount')),
 			);
 		}
 
@@ -1926,36 +1907,50 @@ function compareVersions(a, b) {
 
 			const self = state.self !== null && typeof state.self === 'object' ? state.self : null;
 			const pills = connectionState(self, state.pending === true, state.status !== 'loading');
-			const autoMode = self?.autoAccount === true;
+			const autoMode = self?.autoAccount !== false;
 			const relayUrl = typeof self?.relayUrl === 'string' && self.relayUrl !== ''
 				? self.relayUrl
 				: (autoMode ? t('autoRelayWaiting') : t('relayUnset'));
-			const fingerprint = typeof self?.fingerprint === 'string' ? self.fingerprint : '';
+			const signedIn = self === null || self.signedIn !== false;
+			const accountName = typeof self?.accountName === 'string' ? self.accountName : '';
+			const accountValue = signedIn ? (accountName !== '' ? accountName : t('accountSignedIn')) : t('accountSignedOut');
 			// A machine with no name of its own still needs a label in the header.
 			const deviceName = typeof self?.name === 'string' && self.name !== '' ? self.name : t('thisDevice');
 			const sessions = Array.isArray(state.sessions) ? state.sessions : [];
 			const peers = Array.isArray(state.peers) ? state.peers : [];
 			const stats = state.stats !== null && typeof state.stats === 'object' ? state.stats : null;
-			// The empty state is the honest answer to "there is nothing to show":
-			// no relay configured AND nothing ever arrived. A configured but silent
-			// relay keeps the lists, which carry their own "nothing here yet" lines.
-			const unconfigured = !autoMode && state.status === 'ready' && String(self?.relayUrl ?? '') === '' && peers.length === 0 && sessions.length === 0;
+			// v5.5: DeepConnect signs in with DSH. Signed out means one honest
+			// prompt to sign in, not a key or invite-link form.
+			const signedOut = state.status === 'ready' && self !== null && self.signedIn === false;
 			// V5 floor: a build older than the minimum gets one sealed screen,
 			// not a panel. The Host enforces the same rule server-side.
 			const belowFloor = typeof state.version === 'string' && state.version !== ''
-				&& compareVersions(state.version, String(state.minVersion ?? '5.0.0')) < 0;
+				&& compareVersions(state.version, String(state.minVersion ?? '5.5.0')) < 0;
+			const badgeTitle = `${t('inkHint')} · ${t('proBadge')}`;
+			const badgeParts = [state.codename, t('proBadge')].filter((part) => typeof part === 'string' && part !== '');
+			const badgeText = `v${state.version ?? ''}${badgeParts.length > 0 ? ` · ${badgeParts.join(' · ')}` : ''}`;
+			// v5.5.0 “Ink”: two quiet ink washes and a brush hairline, using DSH
+			// theme tokens only and never taking pointer events.
+			const ink = h(
+				'div',
+				{ className: 'dc_ink', 'data-dc': 'ink', 'aria-hidden': 'true' },
+				span('dc_inkWash dc_inkWashA'),
+				span('dc_inkWash dc_inkWashB'),
+				span('dc_inkStroke'),
+			);
 
 			if (belowFloor) {
-				const upgrade = `curl -fsSL https://cdn.jsdelivr.net/gh/zengpu987-ctrl/dsh-deep-connect@v${String(state.minVersion ?? '5.0.0') || '5.0.0'}/install.sh | bash`;
+				const upgrade = `curl -fsSL https://cdn.jsdelivr.net/gh/zengpu987-ctrl/dsh-deep-connect@v${String(state.minVersion ?? '5.5.0') || '5.5.0'}/install.sh | bash`;
 				return h(
 					'section',
 					{ className: 'dc_root', 'data-dc': 'panel' },
+					ink,
 					div(
 						'dc_scroll',
 						div(
 							'dc_blank',
 							h('h2', { className: 'dc_blankTitle' }, t('gateTitle')),
-							para('dc_blankBody', t('gateBody').replace('{current}', String(state.version)).replace('{min}', String(state.minVersion ?? '4.0.2'))),
+							para('dc_blankBody', t('gateBody').replace('{current}', String(state.version)).replace('{min}', String(state.minVersion ?? '5.5.0'))),
 							span('dc_fieldLabel', t('gateCommand')),
 							h('input', { className: 'dc_input dc_mono', type: 'text', value: upgrade, readOnly: true }),
 							para('dc_note', upgrade),
@@ -1972,7 +1967,7 @@ function compareVersions(a, b) {
 						'h1',
 						{ className: 'dc_title' },
 						t('title'),
-						span('dc_badge dc_badgePro', `v${state.version ?? ''} ${t('proBadge')}`, { title: t('proBadge') }),
+						span('dc_badge dc_badgePro', badgeText, { title: badgeTitle }),
 						state.update?.outdated === true
 							? span('dc_badge dc_badgeUpdate', t('updateAvailable').replace('{latest}', String(state.update.latest ?? '')).replace('{current}', String(state.update.current ?? state.version ?? '')), { title: t('updateTitle') })
 							: null,
@@ -1981,7 +1976,7 @@ function compareVersions(a, b) {
 						'dc_headFacts',
 						el(Fact, { label: t('thisDevice'), value: deviceName }),
 						el(Fact, { label: autoMode ? t('autoRelay') : t('stationTitle'), value: relayUrl, title: String(self?.relayUrl ?? '') }),
-						el(Fact, { label: t('fingerprint'), value: fingerprint === '' ? '—' : shortOf(fingerprint, 24), title: fingerprint, mono: true }),
+						el(Fact, { label: t('account'), value: accountValue, title: accountValue }),
 					),
 					el(StatusPill, { state: pills, t }),
 				),
@@ -2011,20 +2006,15 @@ function compareVersions(a, b) {
 			const settings = el(SettingsSection, {
 				t,
 				self,
-				station: state.station,
 				discovery: state.discovery,
 				update: state.update,
 				version: state.version,
 				mobile: state.mobile,
 				pending: state.pending === true,
 				onSave: (patch) => void actions.configure(patch),
-				onGenerate: () => void actions.createStation(),
-				onJoin: (link) => void actions.joinStation(link),
-				onStop: () => void actions.stopStation(),
 				onCheckUpdate: (force) => void actions.checkUpdate(force),
 				onInstallUpdate: () => void actions.installUpdate(),
 				onToggleMobile: (on) => void actions.toggleMobile(on),
-				onLeaveStation: () => void actions.stopStation(),
 			});
 			// ---- v3.0.2 workspace: device rail on the left, tasks on the right ----
 			const deviceList = [
@@ -2302,20 +2292,21 @@ function compareVersions(a, b) {
 			);
 
 			if (state.view === 'reader') {
-				return h('section', { className: 'dc_root', 'data-dc': 'panel' }, header, errorLine, el(ReaderView, { t, state, onBack: actions.closeReader, onSend: actions.sendPrompt, onInherit: (run) => void actions.inheritSession(run === true), onPane: (pane) => store.update((draft) => { draft.readerPane = pane === 'trajectory' ? 'trajectory' : 'dialogue'; }), onWorkspace: (workspaceId) => store.update((draft) => { draft.inheritWorkspaceId = typeof workspaceId === 'string' ? workspaceId : ''; }) }));
+				return h('section', { className: 'dc_root', 'data-dc': 'panel' }, ink, header, errorLine, el(ReaderView, { t, state, onBack: actions.closeReader, onSend: actions.sendPrompt, onInherit: (run) => void actions.inheritSession(run === true), onPane: (pane) => store.update((draft) => { draft.readerPane = pane === 'trajectory' ? 'trajectory' : 'dialogue'; }), onWorkspace: (workspaceId) => store.update((draft) => { draft.inheritWorkspaceId = typeof workspaceId === 'string' ? workspaceId : ''; }) }));
 			}
 			if (state.status === 'loading' && self === null) {
-				return h('section', { className: 'dc_root', 'data-dc': 'panel' }, header, errorLine, div('dc_loading', t('loading')));
+				return h('section', { className: 'dc_root', 'data-dc': 'panel' }, ink, header, errorLine, div('dc_loading', t('loading')));
 			}
-			if (unconfigured) {
+			if (signedOut) {
 				return h(
 					'section',
 					{ className: 'dc_root', 'data-dc': 'panel' },
+					ink,
 					header,
 					errorLine,
 					div(
 						'dc_scroll',
-						div('dc_blank', h('h2', { className: 'dc_blankTitle' }, t('unconfiguredTitle')), para('dc_blankBody', t('unconfiguredBody')), para('dc_note', t('subtitle'))),
+						div('dc_blank', h('h2', { className: 'dc_blankTitle' }, t('signedOutTitle')), para('dc_blankBody', t('signedOutBody')), para('dc_note', t('subtitle'))),
 						settings,
 					),
 				);
@@ -2323,6 +2314,7 @@ function compareVersions(a, b) {
 			return h(
 				'section',
 				{ className: 'dc_root', 'data-dc': 'panel' },
+				ink,
 				header,
 				errorLine,
 				state.view === 'settings'
@@ -2452,7 +2444,7 @@ function compareVersions(a, b) {
 			// The connection dot: green / amber / red / grey.
 			'.dc_dot{border-radius:999px;background:var(--dsw-alias-bg-layer-2);align-items:center;gap:6px;width:fit-content;padding:2px 10px 2px 8px;display:flex}.dc_dotCore{border-radius:999px;flex:none;width:8px;height:8px;background:var(--dsw-alias-label-caption)}.dc_dotLabel{font-size:11.5px;line-height:16px}.dc_dot_connected .dc_dotCore{background:var(--dsw-alias-state-success-primary)}',
 			'.dc_dot_connected .dc_dotLabel{color:var(--dsw-alias-state-success-primary)}.dc_dot_connecting .dc_dotCore{background:var(--dsw-alias-state-warn-primary);animation:dc_pulse 1.4s ease-in-out infinite}.dc_dot_connecting .dc_dotLabel{color:var(--dsw-alias-state-warn-primary)}.dc_dot_offline .dc_dotCore{background:var(--dsw-alias-state-error-primary)}',
-			'.dc_dot_offline .dc_dotLabel{color:var(--dsw-alias-state-error-primary)}.dc_dot_unconfigured .dc_dotCore{background:var(--dsw-alias-label-caption)}.dc_dot_unconfigured .dc_dotLabel{color:var(--dsw-alias-label-caption)}@keyframes dc_pulse{0%,100%{opacity:1}50%{opacity:.35}}',
+			'.dc_dot_offline .dc_dotLabel{color:var(--dsw-alias-state-error-primary)}.dc_dot_unconfigured .dc_dotCore,.dc_dot_signedOut .dc_dotCore{background:var(--dsw-alias-label-caption)}.dc_dot_unconfigured .dc_dotLabel,.dc_dot_signedOut .dc_dotLabel{color:var(--dsw-alias-label-caption)}@keyframes dc_pulse{0%,100%{opacity:1}50%{opacity:.35}}',
 			'@media (prefers-reduced-motion:reduce){.dc_dot_connecting .dc_dotCore{animation:none}}',
 			// Notices, empty states, and section scaffolding.
 			'.dc_notice{color:var(--dsw-alias-label-tertiary);background:var(--dsw-alias-bg-layer-1);border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg);align-items:center;gap:8px;margin:0 20px 8px;padding:8px 12px;font-size:12px;line-height:18px;display:flex}.dc_noticeError{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 35%,transparent)}.dc_errorText{word-break:break-word}.dc_scroll{flex:1;min-height:0;flex-direction:column;gap:16px;padding:6px 20px 20px;display:flex;overflow-y:auto}',
@@ -2471,6 +2463,14 @@ function compareVersions(a, b) {
 			'.dc_fieldHint{color:var(--dsw-alias-label-caption);font-size:11px;line-height:16px}.dc_input{border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg);background:var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-primary);width:100%;outline:0;padding:6px 10px;font:inherit;font-size:13px;line-height:20px}.dc_input::placeholder{color:var(--dsw-alias-label-caption)}.dc_input:focus{border-color:var(--dsw-alias-border-l3)}',
 			'.dc_settingsRow{align-items:flex-start;gap:16px;flex-wrap:wrap;display:flex}.dc_settingsRowEnd{justify-content:flex-end}.dc_check{align-items:flex-start;gap:8px;display:flex;cursor:pointer}.dc_check input{margin-top:3px;accent-color:var(--dsw-alias-brand-primary)}',
 			'.dc_checkText{flex-direction:column;gap:1px;display:flex}.dc_checkLabel{color:var(--dsw-alias-label-primary);font-size:12.5px;line-height:18px}',
+			'.dc_accountCard{border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-layer-1);flex-direction:column;gap:4px;padding:10px 12px;display:flex}.dc_accountState{color:var(--dsw-alias-label-primary);font-size:13px;font-weight:500;line-height:19px}',
+			// v5.5.0 Ink: two quiet ink washes and a hairline brush stroke behind the panel.
+			'.dc_ink{position:absolute;inset:0;z-index:0;pointer-events:none;overflow:hidden;contain:strict}',
+			'.dc_inkWash{position:absolute;border-radius:50%;opacity:.55;background:radial-gradient(closest-side,color-mix(in srgb,var(--dsw-alias-label-primary) 13%,transparent),transparent 72%)}',
+			'.dc_inkWashA{width:340px;height:340px;right:-130px;top:-170px}.dc_inkWashB{width:260px;height:260px;left:-110px;bottom:-130px;background:radial-gradient(closest-side,color-mix(in srgb,var(--dsw-alias-brand-primary) 15%,transparent),transparent 72%)}',
+			'.dc_inkStroke{position:absolute;left:4%;right:4%;top:56px;height:1px;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--dsw-alias-label-primary) 18%,transparent) 18%,color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent) 82%,transparent);transform:rotate(-.4deg)}',
+			'.dc_inkWash,.dc_inkStroke{pointer-events:none}',
+			'@media (max-width:720px){.dc_inkWashA{width:220px;height:220px;right:-110px;top:-120px}.dc_inkWashB{width:180px;height:180px;left:-90px;bottom:-100px}}',
 			// The reader and its turns.
 			'.dc_reader{flex-direction:column;flex:1;gap:10px;min-height:0;padding:0 20px 16px;display:flex}.dc_readerHead{align-items:flex-start;gap:10px;flex:none;display:flex}.dc_readerHeadText{flex-direction:column;gap:2px;min-width:0;display:flex}.dc_readerTitle{color:var(--dsw-alias-label-primary);font-size:13.5px;font-weight:500;line-height:19px;word-break:break-word}',
 			'.dc_readerMeta{color:var(--dsw-alias-label-caption);align-items:center;gap:10px;flex-wrap:wrap;font-size:11px;line-height:16px;display:flex}.dc_turn{border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-layer-1);flex-direction:column;display:flex;overflow:hidden}.dc_turnHead{background:0 0;border:0;color:var(--dsw-alias-label-caption);align-items:center;gap:8px;width:100%;padding:6px 10px;font:inherit;font-size:11px;line-height:16px;display:flex;text-align:left}button.dc_turnHead{cursor:pointer}',

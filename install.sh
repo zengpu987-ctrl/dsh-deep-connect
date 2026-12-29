@@ -223,16 +223,15 @@ else
     RELAY_LINE="        relayUrl: !!js process.env.DSH_DEEP_CONNECT_RELAY ?? ''"
   fi
   {
-    printf '\n# Deep Connect: one Host row owning the relay socket, the derived frame key,\n'
-    printf '# the conversation index of this machine, and the peer-facing request/response.\n'
+    printf '\n# Deep Connect: one Host row owning the relay socket, the frame key derived\n'
+    printf '# locally from the signed-in DeepSeek account, the conversation index of\n'
+    printf '# this machine, and the peer-facing request/response.\n'
     printf -- '- insert:\n'
     printf '    - id: deep-connect\n'
     printf "      name: '@local/dsh-deep-connect'\n"
     printf '      config:\n'
     printf "        root: !!js dshHomePath('deep-connect')\n"
     printf '%s\n' "$RELAY_LINE"
-    printf '        # Optional shared passphrase; empty derives from the signed-in account.\n'
-    printf "        secret: !!js process.env.DSH_DEEP_CONNECT_SECRET ?? ''\n"
     printf '        indexIntervalMs: 15000\n'
   } >>"$PROFILE_DIR/cordis.patch.yml"
   say "  appended the deep-connect row to cordis.patch.yml"
@@ -243,6 +242,6 @@ say "Installed $PKG_NAME"
 say ""
 say "Next:"
 say "  1. Quit and reopen the Harness app."
-say "  2. Open Deep Connect Pro: click 一键生成中继站 on ONE machine, then paste the"
-say "     invite link into 加入别人的中继站 on every other machine."
-say "  3. Both sides must show the SAME 6-digit key fingerprint."
+say "  2. On every device, sign in to the SAME DeepSeek account in DSH."
+say "  3. Open Deep Connect: the devices find each other automatically — no key,"
+say "     passphrase or invite link is needed."

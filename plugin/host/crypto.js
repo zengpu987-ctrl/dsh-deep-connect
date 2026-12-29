@@ -18,8 +18,8 @@
  * protect against someone who can already read your credential file; that
  * person owns the machine anyway. Forward secrecy needs out-of-band pairing
  * (a QR code or short code typed on both machines), which is deliberately left
- * for a later revision. A shared passphrase can be configured instead of the
- * account id, which raises the bar to "knows the passphrase".
+ * for a later revision. Since v5.5.0 the signed-in DeepSeek account id is the
+ * only secret input; user-entered passphrases and invite tokens were removed.
  *
  * AES-256-GCM with a fresh random 96-bit nonce per frame, and the routing
  * metadata bound in as additional authenticated data so a relay cannot
@@ -54,7 +54,7 @@ const KEY_LABEL = `dsh-deep-connect/key/v${PROTOCOL_VERSION}|`;
 /**
  * The relay-visible bucket id for one secret. Not secret-revealing in itself,
  * but still only ever sent to the relay, never to a peer or the browser.
- * @param secret - the account id, or the configured passphrase.
+ * @param secret - the signed-in DeepSeek account id (the only login since v5.5.0).
  * @returns 64 lowercase hex characters.
  */
 export function channelFor(secret) {
@@ -66,7 +66,7 @@ export function channelFor(secret) {
  *
  * PBKDF2 is synchronous and deliberately slow; callers derive ONCE at startup
  * and cache the result, never per frame.
- * @param secret - the account id, or the configured passphrase.
+ * @param secret - the signed-in DeepSeek account id (the only login since v5.5.0).
  * @returns a 32-byte key usable by {@link seal}/{@link open}.
  */
 export function deriveKey(secret) {
@@ -77,7 +77,7 @@ export function deriveKey(secret) {
  * Slow-derive the frame key with PBKDF2, for the account-id case where the
  * input has low entropy. Prefer this over {@link deriveKey} for anything a
  * human chose or that comes from an identifier rather than a key store.
- * @param secret - the account id or passphrase.
+ * @param secret - the signed-in DeepSeek account id.
  * @returns a 32-byte key.
  */
 export async function deriveKeyPbkdf2(secret) {
@@ -92,9 +92,8 @@ export async function deriveKeyPbkdf2(secret) {
 
 /**
  * A short human-comparable fingerprint of the key, so two devices can confirm
- * they derived the same one by reading six characters to each other. This is
- * the poor man's pairing check: it does not add secrecy, it catches a typo in a
- * passphrase before any data is exchanged.
+ * they derived the same one by reading six characters to each other. It does
+ * not add secrecy; it is a local diagnostic for the derived key.
  * @param key - the derived key.
  * @returns six uppercase base32-ish characters.
  */

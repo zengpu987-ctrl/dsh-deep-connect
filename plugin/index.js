@@ -15,11 +15,13 @@
  * (`ws`, `dsh-atomic-write`, everything). The two ways in are `ctx.<service>`
  * and `globalThis.WebSocket`, and this file uses exactly those.
  *
- * The account is what binds two machines together, and it is read here, on the
- * Host, because the browser is never allowed to see it:
- *   - `ctx.deepseekAccount.getProfile()` gives the account's stable user id.
+ * The account is the ONLY login (v5.5.0+): no passphrase, invite token or user
+ * key is accepted. It is read here, on the Host, because the browser is never
+ * allowed to see it:
+ *   - `ctx.deepseekAccount.getDeviceIdentity()/getProfile()` give the account's
+ *     stable user id, and its watch stream follows sign-in / sign-out live.
  *   - `channelFor(userId)` hashes it into the bucket the relay routes on.
- *   - `deriveKey(userId)` (or the user's own passphrase) gives the frame key.
+ *   - `deriveKeyPbkdf2(userId)` gives the frame key, derived locally per device.
  * The relay therefore learns a hash and nothing else; the raw id, the token and
  * every conversation byte stay on the machines.
  *
@@ -102,7 +104,6 @@ export function apply(ctx, config) {
   const settings = {
     relayUrl: String(config?.relayUrl ?? ''),
     token: String(config?.token ?? ''),
-    secret: String(config?.secret ?? ''),
     deviceName: String(config?.deviceName ?? ''),
     // v3 station mode: an invite link is the only thing a human copies.
     stationUrl: String(config?.stationUrl ?? ''),
@@ -111,8 +112,8 @@ export function apply(ctx, config) {
     // v3.0.2: whether this machine shares conversation bodies (and allows
     // inheritance) with the station. The index stays visible either way.
     shareMemory: config?.shareMemory !== false,
-    // V5: same-account auto discovery + automatic station election. A Loader-row
-    // relayUrl pins the deployment and turns this off (tests and VPS operators).
+    // V5.5: the signed-in DeepSeek account always decides the room. A Loader-row
+    // relayUrl only pins the transport endpoint (tests and VPS operators).
     autoAccount: pinnedRelay ? false : config?.autoAccount !== false,
     discoveryUrl: String(config?.discoveryUrl ?? ''),
     // Whether peers may send prompts / commands into this machine. Account-only
@@ -159,6 +160,11 @@ export function apply(ctx, config) {
     /** The account id the current key was derived from, so a sign-out is noticed. */
     accountId: undefined,
     accountName: '',
+    /** Whether a DSH account is currently signed in and driving DeepConnect. */
+    signedIn: false,
+    /** DSH account subscription (sign-in / sign-out / account switch). */
+    accountWatching: false,
+    accountWatchAbort: undefined,
     /** @type {RelayClient|undefined} */
     relay: undefined,
     /** This machine's own last-built index rows. */
@@ -205,18 +211,49 @@ export function apply(ctx, config) {
   /* --------------------------- identity and key --------------------------- */
 
   /**
-   * Read the signed-in account id.
+   * Read the signed-in DSH account id.
    *
-   * `getProfile` is the only call that returns it and it always performs a
-   * request, so it is called once per start and on every sign-out signal, never
-   * in a loop. The union is narrowed because a transport failure surfaces as
-   * `{status:'failed'}` rather than as a rejection.
+   * The local login identity is tried first because it needs no network and
+   * reflects a fresh DSH sign-in immediately (desktop or terminal). `getState`
+   * is consulted first so an offline cached identity can never keep DeepConnect
+   * signed in after DSH signed out. `getProfile` remains the fallback for older
+   * hosts and the only source of the display name.
    * @returns {Promise<string|undefined>}
    */
   async function readAccountId() {
     try {
       const account = ctx.get?.('deepseekAccount');
       if (account === undefined) return undefined;
+      const snapshot = typeof account.getState === 'function' ? await account.getState().catch(() => undefined) : undefined;
+      if (snapshot !== undefined && snapshot?.status === 'signed-out') {
+        state.accountName = '';
+        return undefined;
+      }
+      if (typeof account.getDeviceIdentity === 'function') {
+        try {
+          const identity = await account.getDeviceIdentity();
+          const id = identity?.userId;
+          if (typeof id === 'string' && id !== '') {
+            if (state.accountName === '') {
+              try {
+                const outcome = await account.getProfile({
+                  version: '0.1.0',
+                  locale: 'zh-CN',
+                  timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
+                });
+                if (outcome !== null && outcome !== undefined && outcome.status === 'ready') {
+                  state.accountName = typeof outcome.value?.name === 'string' ? outcome.value.name : '';
+                }
+              } catch {
+                /* the display name is optional */
+              }
+            }
+            return id;
+          }
+        } catch {
+          /* fall through to the profile query */
+        }
+      }
       const outcome = await account.getProfile({
         version: '0.1.0',
         locale: 'zh-CN',
@@ -225,8 +262,18 @@ export function apply(ctx, config) {
       if (outcome !== null && outcome !== undefined && outcome.status === 'ready') {
         const id = outcome.value?.id;
         state.accountName = typeof outcome.value?.name === 'string' ? outcome.value.name : '';
-        return typeof id === 'string' && id !== '' ? id : undefined;
+        if (typeof id === 'string' && id !== '') return id;
       }
+      if (typeof account.getPlatformSession === 'function') {
+        try {
+          const session = await account.getPlatformSession();
+          const id = session?.userId;
+          if (typeof id === 'string' && id !== '') return id;
+        } catch {
+          /* signed out / unavailable */
+        }
+      }
+      state.accountName = '';
       return undefined;
     } catch (error) {
       log('warn', `读取账号信息失败：${error instanceof Error ? error.message : String(error)}`);
@@ -235,77 +282,129 @@ export function apply(ctx, config) {
   }
 
   /**
-   * Establish the frame key.
+   * Establish the frame key from the signed-in DSH account.
    *
-   * A configured passphrase wins over the account id, because a user who typed
-   * one has made an explicit choice about what the shared secret is. The key is
-   * derived once and cached; PBKDF2 is deliberately slow and must never run per
-   * frame.
+   * v5.5: the DeepSeek account is the ONLY login. There is no passphrase, no
+   * invite token and no user-entered key — two devices signed in to the same
+   * account derive the same key locally. The key is derived once per account
+   * and cached; PBKDF2 is deliberately slow and must never run per frame.
    * @returns {Promise<{ok: boolean, reason?: string}>}
    */
   async function establishKey() {
-    if (settings.autoAccount === true) {
-      // V5: the account is the room. A station's invite token only grants
-      // transport access now; using it as the key would make two same-account
-      // devices that joined different stations unable to read each other, which
-      // is exactly what auto-connect must avoid.
-      const accountId = await readAccountId();
-      if (accountId !== undefined) {
-        state.accountId = accountId;
-        state.key = await deriveKeyPbkdf2(accountId);
-        state.keySecret = accountId;
-        state.keySource = 'account';
-        log('info', `已用账号身份派生密钥（同账号自动互联），指纹 ${fingerprint(state.key)}`);
-        return { ok: true };
-      }
-      // An explicit passphrase is still allowed as a deliberate private room.
-      const configured = settings.secret.trim();
-      if (configured !== '') {
-        state.key = await deriveKeyPbkdf2(configured);
-        state.keySecret = configured;
-        state.keySource = 'passphrase';
-        state.accountId = undefined;
-        log('info', `已用口令派生密钥，指纹 ${fingerprint(state.key)}`);
-        return { ok: true };
-      }
-      state.key = undefined;
-      state.keySource = undefined;
-      state.keySecret = '';
-      state.accountId = undefined;
-      return { ok: false, reason: 'signed-out' };
-    }
-    // Legacy manual-station mode: a station invite token is the primary secret.
-    const stationToken = settings.stationToken.trim();
-    if (stationToken !== '') {
-      state.key = await deriveKeyPbkdf2(stationToken);
-      state.keySecret = stationToken;
-      state.keySource = 'station';
-      state.accountId = undefined;
-      log('info', `已用中继站邀请令牌派生密钥，指纹 ${fingerprint(state.key)}`);
-      return { ok: true };
-    }
-    const configured = settings.secret.trim();
-    if (configured !== '') {
-      state.key = await deriveKeyPbkdf2(configured);
-      state.keySecret = configured;
-      state.keySource = 'passphrase';
-      state.accountId = undefined;
-      log('info', `已用口令派生密钥，指纹 ${fingerprint(state.key)}`);
-      return { ok: true };
-    }
     const accountId = await readAccountId();
     if (accountId === undefined) {
       state.key = undefined;
       state.keySource = undefined;
       state.keySecret = '';
+      state.accountId = undefined;
+      state.signedIn = false;
       return { ok: false, reason: 'signed-out' };
+    }
+    if (state.keySource === 'account' && state.accountId === accountId && state.key !== undefined) {
+      state.signedIn = true;
+      return { ok: true };
     }
     state.accountId = accountId;
     state.key = await deriveKeyPbkdf2(accountId);
     state.keySecret = accountId;
     state.keySource = 'account';
-    log('info', `已用账号身份派生密钥，指纹 ${fingerprint(state.key)}`);
+    state.signedIn = true;
+    log('info', `已用 DeepSeek 账号自动登录 DeepConnect（本机派生密钥，指纹 ${fingerprint(state.key)}）`);
     return { ok: true };
+  }
+
+  /* ------------------ DSH account login IS DeepConnect login ------------------ */
+
+  let accountReconcileTimer;
+  let accountReconcileRunning = false;
+  let accountReconcileQueued = false;
+
+  /** Coalesce bursty account updates (snapshot + credentials-changed) into one reconcile. */
+  function scheduleAccountReconcile(delay = 200) {
+    if (accountReconcileTimer !== undefined) return;
+    accountReconcileTimer = setTimeout(() => {
+      accountReconcileTimer = undefined;
+      void reconcileAccount().catch((error) => log('warn', `账号登录状态同步失败：${error instanceof Error ? error.message : String(error)}`));
+    }, delay);
+    accountReconcileTimer.unref?.();
+  }
+
+  /** Re-derive from the current DSH account and move the live links to that room. */
+  async function reconcileAccount() {
+    if (accountReconcileRunning) {
+      accountReconcileQueued = true;
+      return;
+    }
+    accountReconcileRunning = true;
+    try {
+      do {
+        accountReconcileQueued = false;
+        const before = state.keySource === 'account' && state.key !== undefined ? state.keySecret : '';
+        const established = await establishKey();
+        await applyAccountChange(before, established);
+      } while (accountReconcileQueued);
+    } finally {
+      accountReconcileRunning = false;
+    }
+  }
+
+  /** Move discovery + relay + roster when the signed-in account changed. */
+  async function applyAccountChange(beforeSecret, established) {
+    const afterSecret = established.ok && state.key !== undefined ? state.keySecret : '';
+    if (beforeSecret === afterSecret) return;
+    const nowSignedIn = afterSecret !== '';
+    log('info', nowSignedIn ? '已检测到 DeepSeek 账号登录：自动加入 DeepConnect' : 'DeepSeek 账号已退出：停止 DeepConnect 连接');
+    stopDiscovery();
+    state.autoRelayKey = '';
+    state.presences.clear();
+    state.autoHostStarting = false;
+    // Never show the previous account's devices or sessions under a new account.
+    await store.setPeers([]).catch(() => undefined);
+    if (!nowSignedIn) {
+      state.relay?.stop();
+      if (settings.autoAccount) {
+        settings.relayUrl = '';
+        settings.token = '';
+      }
+      return;
+    }
+    if (settings.autoAccount) {
+      settings.relayUrl = '';
+      settings.token = '';
+      state.relay?.restart({ relayUrl: '', token: '', secret: state.keySecret, key: state.key, deviceName: settings.deviceName });
+      startDiscovery();
+    } else {
+      state.relay?.restart({ relayUrl: settings.relayUrl, token: settings.token, secret: state.keySecret, key: state.key, deviceName: settings.deviceName });
+    }
+    state.lastIndexAt = 0;
+    void publishIndex({ force: true }).catch(() => undefined);
+  }
+
+  /** Follow DSH sign-in / sign-out / account switch without a Harness restart. */
+  function startAccountWatch() {
+    if (state.accountWatching === true) return;
+    state.accountWatching = true;
+    const account = ctx.get?.('deepseekAccount');
+    if (account !== undefined && typeof account.watch === 'function') {
+      const controller = new AbortController();
+      state.accountWatchAbort = controller;
+      void (async () => {
+        try {
+          for await (const _update of account.watch(controller.signal, true)) {
+            if (controller.signal.aborted) break;
+            scheduleAccountReconcile(120);
+          }
+        } catch (error) {
+          if (!controller.signal.aborted) log('debug', `DeepSeek 账号监听中断：${error instanceof Error ? error.message : String(error)}`);
+        }
+      })();
+    }
+    const refresh = () => scheduleAccountReconcile(150);
+    ctx.on?.('deepseek-account/signed-out', refresh);
+    ctx.on?.('deepseek-account/session-expired', refresh);
+    // A sign-in performed in another process (for example the DSH terminal CLI)
+    // updates the shared credential store; re-read the account when it changes.
+    ctx.on?.('credentials/record-updated', () => scheduleAccountReconcile(300));
   }
 
   /* ------------------------------ outgoing ------------------------------ */
@@ -1131,7 +1230,9 @@ export function apply(ctx, config) {
     const self = presencePayload();
     const selfId = self.deviceId;
     const peers = state.discovery?.getPresences(now) ?? [];
-    const all = [self, ...peers.filter((presence) => presence.deviceId !== selfId && presence.v === PLUGIN_VERSION)];
+    // Same account + same wire protocol is enough; the plugin build version does
+    // not split the room.
+    const all = [self, ...peers.filter((presence) => presence.deviceId !== selfId && (presence.proto === undefined || presence.proto === PROTOCOL_VERSION))];
     const candidates = all
       .filter((presence) => presence.station !== null && presence.station !== undefined)
       .sort((left, right) => (
@@ -1515,6 +1616,7 @@ export function apply(ctx, config) {
         state: relay.state,
         lastError: relay.lastError ?? '',
         keySource: state.keySource,
+        signedIn: state.key !== undefined,
         accountName: state.accountName,
         outbox: relay.outbox ?? 0,
         httpMode: relay.httpMode === true,
@@ -1534,6 +1636,7 @@ export function apply(ctx, config) {
       minVersion: MIN_VERSION,
       protocol: PROTOCOL_VERSION,
       edition: 'Pro',
+      codename: 'Ink',
       station: stationView(),
       discovery,
       mobile: mobileView(),
@@ -1612,19 +1715,18 @@ export function apply(ctx, config) {
 
     if (action === 'configure') {
       const patch = {};
-      for (const key of ['relayUrl', 'token', 'secret', 'deviceName', 'discoveryUrl']) {
+      for (const key of ['relayUrl', 'token', 'deviceName', 'discoveryUrl']) {
         if (typeof body[key] === 'string') patch[key] = body[key];
       }
-      for (const key of ['autoConnect', 'autoIndex', 'shareMemory', 'autoAccount', 'allowRemote']) {
+      for (const key of ['autoConnect', 'autoIndex', 'shareMemory', 'allowRemote']) {
         if (typeof body[key] === 'boolean') patch[key] = body[key];
       }
-      const beforeAuto = settings.autoAccount;
-      const beforeSecret = state.keySecret;
+      const beforeSecret = state.keySource === 'account' && state.key !== undefined ? state.keySecret : '';
       const merged = await store.setConfig(patch);
       // `merged` is the PERSISTED config; a Loader-provided relayUrl (the normal
       // deployment) is not persisted, so copying it wholesale would erase the
       // live connection. Only take a value that is actually set.
-      for (const key of ['relayUrl', 'token', 'secret', 'stationUrl', 'stationToken', 'stationRole', 'deviceName']) {
+      for (const key of ['relayUrl', 'token', 'stationUrl', 'stationToken', 'stationRole', 'deviceName']) {
         // An explicit patch (even '') wins; otherwise only a non-empty persisted
         // value is adopted, so a Loader-provided relayUrl survives.
         if (typeof patch[key] === 'string') settings[key] = patch[key];
@@ -1635,52 +1737,27 @@ export function apply(ctx, config) {
       settings.indexIntervalMs = merged.indexIntervalMs;
       settings.historyLimitEvents = merged.historyLimitEvents;
       settings.shareMemory = merged.shareMemory;
-      settings.autoAccount = pinnedRelay ? false : (patch.autoAccount !== undefined ? patch.autoAccount === true : merged.autoAccount === true);
+      // v5.5: the DSH account is always the login; only a pinned Loader relay
+      // replaces automatic relay election.
+      settings.autoAccount = pinnedRelay ? false : true;
       if (patch.discoveryUrl !== undefined || merged.discoveryUrl !== '') settings.discoveryUrl = merged.discoveryUrl;
       settings.allowRemote = merged.allowRemote;
       if (patch.deviceName !== undefined) {
         settings.deviceName = patch.deviceName;
       }
-      // A new passphrase or switching account mode changes the key, so it has
-      // to be re-derived before the socket is restarted.
+      // Follow the DSH account: a sign-in / sign-out / account switch moves the
+      // room before the socket is restarted.
       const established = await establishKey();
-      if (settings.autoAccount && established.ok) {
-        const keyChanged = beforeSecret !== state.keySecret;
-        if (beforeAuto !== true || keyChanged || patch.discoveryUrl !== undefined) {
-          stopDiscovery();
-          state.autoRelayKey = '';
-          settings.relayUrl = '';
-          settings.token = '';
-          state.relay?.restart({
-            relayUrl: '',
-            token: '',
-            secret: state.keySecret,
-            key: state.key,
-            deviceName: settings.deviceName,
-          });
-          startDiscovery();
-        } else {
-          state.relay?.restart({
-            relayUrl: settings.relayUrl,
-            token: settings.token,
-            secret: state.keySecret,
-            key: state.key,
-            deviceName: settings.deviceName,
-          });
-          state.discovery?.refresh();
-          void reconcileAutoRelay().catch(() => undefined);
-        }
-      } else {
-        stopDiscovery();
-        state.autoRelayKey = '';
-        if (beforeAuto === true) {
-          // Switching from automatic to manual: take the persisted manual
-          // station fields back so a previously pinned room is usable again.
-          settings.stationUrl = merged.stationUrl;
-          settings.stationToken = merged.stationToken;
-          settings.stationRole = merged.stationRole;
-          settings.relayUrl = merged.relayUrl;
-          settings.token = merged.token;
+      await applyAccountChange(beforeSecret, established);
+      if (established.ok) {
+        if (settings.autoAccount) {
+          if (patch.discoveryUrl !== undefined) {
+            stopDiscovery();
+            startDiscovery();
+          } else {
+            state.discovery?.refresh();
+            void reconcileAutoRelay().catch(() => undefined);
+          }
         }
         state.relay?.restart({
           relayUrl: settings.relayUrl,
@@ -1696,13 +1773,15 @@ export function apply(ctx, config) {
       void publishIndex({ force: true }).catch(() => undefined);
       state.discovery?.refresh();
       if (!established.ok && established.reason === 'signed-out') {
-        log('warn', '尚未登录 DeepSeek 账号，且没有设置口令，无法派生密钥');
+        log('warn', '尚未登录 DeepSeek 账号：在 DSH 登录后会自动加入 DeepConnect');
       }
       return buildListView();
     }
 
     if (action === 'reconnect') {
+      const before = state.keySource === 'account' && state.key !== undefined ? state.keySecret : '';
       const established = await establishKey();
+      await applyAccountChange(before, established);
       if (!established.ok && established.reason === 'signed-out') {
         return { ok: true, warning: 'signed-out' };
       }
@@ -1718,7 +1797,7 @@ export function apply(ctx, config) {
         });
         startDiscovery();
       } else {
-        state.relay?.restart({ key: state.key, relayUrl: settings.relayUrl, token: settings.token, secret: state.keySecret });
+        state.relay?.restart({ key: state.key, relayUrl: settings.relayUrl, token: settings.token, secret: state.keySecret, deviceName: settings.deviceName });
       }
       return { ok: true };
     }
@@ -2015,12 +2094,10 @@ export function apply(ctx, config) {
     void (async () => {
       await store.load().catch((e) => { throw new Error("store.load: " + e.message); });
       const persisted = store.getConfig();
-      // V5: auto discovery is the default. A Loader-row relayUrl pins a
-      // deployment (tests / operators) and keeps the manual station path; a
-      // persisted `autoAccount: false` lets a user opt out from the panel.
-      settings.autoAccount = pinnedRelay
-        ? false
-        : (config?.autoAccount !== undefined ? config.autoAccount === true : persisted.autoAccount !== false);
+      // V5.5: the signed-in DeepSeek account is always the login. A Loader-row
+      // relayUrl pins only the transport endpoint (tests / VPS operators) and
+      // turns automatic relay election off.
+      settings.autoAccount = pinnedRelay ? false : true;
       settings.discoveryUrl = settings.discoveryUrl || persisted.discoveryUrl || '';
       settings.allowRemote = config?.allowRemote !== undefined ? config.allowRemote !== false : persisted.allowRemote !== false;
       settings.shareMemory = persisted.shareMemory;
@@ -2062,50 +2139,12 @@ export function apply(ctx, config) {
           }
         }
       } else {
-        settings.stationUrl = settings.stationUrl || persisted.stationUrl;
-        settings.stationToken = settings.stationToken || persisted.stationToken;
-        settings.stationRole = settings.stationRole || persisted.stationRole;
-        if (settings.stationRole === 'host') {
-          // The station processes are detached, so an in-place update keeps the
-          // link alive. Adopt them when they still answer; only ask for a fresh
-          // station when they are really gone.
-          const adopted = await adoptStation({ root, log }).catch(() => undefined);
-          if (adopted !== undefined) {
-            state.station = adopted;
-            state.stationAdopted = true;
-            settings.stationUrl = adopted.baseUrl;
-            settings.stationToken = adopted.token;
-            settings.relayUrl = adopted.localUrl;
-            settings.token = adopted.token;
-          } else {
-            settings.stationUrl = '';
-            settings.stationToken = '';
-            settings.stationRole = '';
-            settings.relayUrl = '';
-            settings.token = '';
-            state.stationError = '正在自动重建中继站（重启后公网地址会变，需要把新链接发给其它设备）';
-            await store.setConfig({ stationUrl: '', stationToken: '', stationRole: '', relayUrl: '', token: '' }).catch(() => undefined);
-            // Re-host without asking: a dead station after a reboot or a crash
-            // should not force the user to click. The public address changes for
-            // quick tunnels, so the panel says a new link must be shared.
-            setTimeout(() => {
-              void createStation(true).catch((error) =>
-                log('warn', `自动重建中继站失败：${error instanceof Error ? error.message : String(error)}`),
-              );
-            }, 2_000).unref?.();
-          }
-        } else if (settings.stationToken !== '') {
-          settings.relayUrl = settings.stationUrl;
-          settings.token = settings.stationToken;
-        } else if (String(config?.relayUrl ?? '').trim() === '') {
-          // No station, no explicit relay: stay offline and let the panel show the
-          // two station buttons instead of silently dialing a stale legacy URL.
-          settings.relayUrl = '';
-          settings.token = '';
-        }
-        settings.token = settings.token || persisted.token;
+        // A pinned relay (tests / self-hosted VPS) is the only transport; the
+        // account still decides the room, so no invite token or station link
+        // ever stands in for the login.
+        settings.relayUrl = String(config?.relayUrl ?? settings.relayUrl ?? persisted.relayUrl ?? '');
+        settings.token = String(config?.token ?? settings.token ?? persisted.token ?? '');
       }
-      settings.secret = settings.secret || persisted.secret;
       settings.deviceName = settings.deviceName || persisted.deviceName || '';
       settings.autoConnect = persisted.autoConnect;
       settings.autoIndex = persisted.autoIndex;
@@ -2113,7 +2152,7 @@ export function apply(ctx, config) {
       settings.historyLimitEvents = persisted.historyLimitEvents;
       const established = await establishKey();
       if (!established.ok && established.reason === 'signed-out') {
-        log('warn', '未登录 DeepSeek 账号且未设置口令：Deep Connect 已就绪，但不会连接中继，直到登录或设置口令');
+        log('warn', '尚未登录 DeepSeek 账号：Deep Connect 已就绪，在 DSH 登录后会自动加入，无需密钥');
       }
       const relay = new RelayClient({
         store,
@@ -2157,10 +2196,16 @@ export function apply(ctx, config) {
       });
       state.relay = relay;
       state.started = true;
-      // A device that just joined has no idea who else is here; say hello with
-      // the current index so the newcomer sees this machine immediately.
-      relay.start();
-      if (settings.autoAccount) startDiscovery();
+      // Follow DSH sign-in / sign-out / account switch for the rest of the run.
+      startAccountWatch();
+      if (established.ok) {
+        // A device that just joined has no idea who else is here; say hello with
+        // the current index so the newcomer sees this machine immediately.
+        relay.start();
+      } else {
+        relay.stop();
+      }
+      if (settings.autoAccount && established.ok) startDiscovery();
       if (settings.autoIndex && sessions.available) {
         await publishIndex({ force: true });
       }
@@ -2218,6 +2263,17 @@ export function apply(ctx, config) {
     })().catch((error) => log('warn', `Deep Connect 启动失败：${error instanceof Error ? error.message : String(error)}`));
     return () => {
       state.started = false;
+      state.accountWatching = false;
+      try {
+        state.accountWatchAbort?.abort();
+      } catch {
+        /* already aborted */
+      }
+      state.accountWatchAbort = undefined;
+      if (accountReconcileTimer !== undefined) {
+        clearTimeout(accountReconcileTimer);
+        accountReconcileTimer = undefined;
+      }
       stopDiscovery();
       state.relay?.stop();
       state.relay = undefined;

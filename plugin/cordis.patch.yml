@@ -3,14 +3,15 @@
 # One Host row that owns the relay socket, indexes this machine's conversations,
 # and answers both the browser panel and the peer machines.
 #
-# v3 (Pro) is station-based: the panel creates a relay station on one machine and
-# hands out an invite link; every other device pastes the link and joins. The
-# station's invite token is the key input, so nothing is derived from an account
-# and nothing has to be typed on the second machine.
+# v5.5.0 “Ink”: DeepConnect signs in with the DSH DeepSeek account. Installing
+# this plugin on devices whose DSH is signed in to the same account is enough —
+# no passphrase, relay key or invite link is ever entered. The plugin derives
+# its encryption key locally from the account, discovers same-account devices,
+# and elects a relay automatically.
 #
-# `relayUrl` / `secret` are the pre-v3 fields. They still load for migration, but
-# the panel no longer shows them: a station or, failing that, the signed-in
-# account decides the room.
+# `relayUrl` pins only the transport endpoint (tests / self-hosted VPS); leave
+# it empty to use same-account auto discovery. A legacy `secret` in old
+# config.json files is ignored and removed on load.
 - insert:
     - id: deep-connect
       name: '@local/dsh-deep-connect'
@@ -18,10 +19,8 @@
         # State directory: identity, peer roster, remote conversation copies,
         # and the offline outbox all live here.
         root: !!js dshHomePath('deep-connect')
-        # Your relay. Set it here or later from the panel.
+        # Optional pinned relay endpoint (transport only; the account decides the room).
         relayUrl: !!js process.env.DSH_DEEP_CONNECT_RELAY ?? ''
-        # Optional shared passphrase. Empty means "derive from the account".
-        secret: !!js process.env.DSH_DEEP_CONNECT_SECRET ?? ''
         # How often the index is rebuilt and broadcast, in milliseconds.
         indexIntervalMs: 15000
         # Pull every peer conversation body as soon as a peer appears.

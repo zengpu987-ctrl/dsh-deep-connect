@@ -2,15 +2,16 @@
  * Deep Connect — same-account discovery (V5).
  *
  * A relay endpoint is needed before two devices can exchange frames, and the
- * V5 promise is that signing in to the same DSH account and installing the same
- * Deep Connect version is enough. That means the devices must find each other
- * without a pasted invite link.
+ * V5.5 promise is that signing in to the same DSH account and installing the
+ * plugin is enough. That means the devices must find each other without a
+ * pasted invite link, a passphrase or any user-entered key.
  *
  * Discovery uses a public, unauthenticated publish/subscribe topic (ntfy.sh by
  * default). Every message is sealed with the account-derived key, so the
  * service sees a random topic, a time and ciphertext; it cannot read names,
  * models, station URLs or tokens. Announcements are short-lived (20 s) and are
- * ignored by the receiver when they are not from the same plugin version.
+ * ignored by the receiver when they do not speak the same wire protocol. The
+ * plugin version is informational only, so patch releases stay in one room.
  *
  * The module is deliberately transport-only. It never decides which relay to
  * use; it just tells the Host which same-version devices are currently
@@ -32,10 +33,16 @@ const RETRY_MAX_MS = 30_000;
 const MAX_PRESENCES = 128;
 const TOPIC_LABEL = 'dsh-dc';
 
-/** Topic name for one channel. Version is part of the topic, so cross-version talk is impossible. */
-export function discoveryTopic(channel, version = PLUGIN_VERSION) {
-  const safeVersion = String(version).replace(/[^0-9a-z]/gi, '-');
-  return `${TOPIC_LABEL}-v${safeVersion}-${String(channel).slice(0, 32)}`;
+/**
+ * Topic name for one account channel and one wire protocol.
+ *
+ * The account alone decides the room; the protocol keeps incompatible wire
+ * versions apart. The plugin version is deliberately NOT in the topic: two
+ * builds that speak the same protocol are the same DeepConnect.
+ */
+export function discoveryTopic(channel, protocol = PROTOCOL_VERSION) {
+  const safeProtocol = String(protocol).replace(/[^0-9a-z]/gi, '-');
+  return `${TOPIC_LABEL}-p${safeProtocol}-${String(channel).slice(0, 32)}`;
 }
 
 /**
@@ -49,6 +56,7 @@ export class AccountDiscovery {
    * @param {Uint8Array} options.key - account-derived frame key.
    * @param {string} options.deviceId - this device's stable id.
    * @param {string} [options.version] - plugin version (defaults to PLUGIN_VERSION).
+   * @param {number} [options.protocol] - wire protocol (defaults to PROTOCOL_VERSION).
    * @param {Function} options.getPresence - returns the fields to announce right now.
    * @param {Function} [options.onPresence] - called with each fresh, valid peer presence.
    * @param {Function} [options.log] - level/message logger.
@@ -59,10 +67,11 @@ export class AccountDiscovery {
     this.key = options.key;
     this.deviceId = String(options.deviceId ?? '');
     this.version = String(options.version ?? PLUGIN_VERSION);
+    this.protocol = Number(options.protocol ?? PROTOCOL_VERSION);
     this.getPresence = options.getPresence ?? (() => ({}));
     this.onPresence = options.onPresence ?? (() => {});
     this.log = options.log ?? (() => {});
-    this.topic = discoveryTopic(this.channel, this.version);
+    this.topic = discoveryTopic(this.channel, this.protocol);
 
     /** deviceId -> { ...presence, receivedAt } for devices we have heard from. */
     this.presences = new Map();
@@ -156,7 +165,7 @@ export class AccountDiscovery {
     return {
       ...base,
       v: this.version,
-      proto: PROTOCOL_VERSION,
+      proto: this.protocol,
       from: this.deviceId,
       at: Date.now(),
     };
@@ -273,11 +282,10 @@ export class AccountDiscovery {
     }
     const from = typeof outer?.from === 'string' ? outer.from : '';
     if (from === '' || from === this.deviceId) return;
-    if (typeof outer?.v === 'string' && outer.v !== this.version) return;
     if (typeof outer?.d !== 'string') return;
     const payload = openFrame(this.key, { id: 'discovery', from, to: '*' }, outer.d);
     if (payload === undefined || typeof payload !== 'object') return;
-    if (payload.from !== from || payload.v !== this.version || payload.proto !== PROTOCOL_VERSION) return;
+    if (payload.from !== from || payload.proto !== this.protocol) return;
     const now = Date.now();
     const serverAt = Number(serverTimeSeconds);
     const sentAt = Number(payload.at ?? 0);
@@ -294,8 +302,8 @@ export class AccountDiscovery {
       canHost: payload.canHost === true,
       station: normalizeStation(payload.station),
       allowRemote: payload.allowRemote !== false,
-      v: this.version,
-      proto: PROTOCOL_VERSION,
+      v: typeof payload.v === 'string' ? payload.v : '',
+      proto: this.protocol,
       at: sentAt,
       receivedAt: now,
     };

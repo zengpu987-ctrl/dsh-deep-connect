@@ -203,8 +203,9 @@ const SELF = {
   deviceId: 'dev-aaaa1111', name: 'MacBook Pro',
   fingerprint: '9f2c41d7a8b34e05c6d1f0a2b3c4d5e6f70819a2b3c4d5e6f708192a3b4c5d6',
   channelShort: '1a2b3c4d', relayUrl: 'wss://relay.example.com', connected: true, mode: 'account', shareMemory: true,
+  signedIn: true, keySource: 'account', accountName: '测试账号',
   deviceModel: 'MacBook Pro · Apple M4', platform: 'macOS 26.5 · arm64', addedAt: 1790000000000,
-  memoryLimitBytes: 1073741824, memoryUsedBytes: 123456, allowRemote: true, autoAccount: false,
+  memoryLimitBytes: 1073741824, memoryUsedBytes: 123456, allowRemote: true, autoAccount: true,
   workspaces: [{ id: 'ws-self', path: '/Users/zp/.dsh/deepseek-web/workspace', title: 'DeepSeek Chat' }],
 };
 const PEER = {
@@ -235,7 +236,7 @@ const OFFLINE_SESSION = {
   title: '离线机器的会话', updatedAt: Date.now() - 86400000, eventCount: 7,
   userPrompts: ['晚安'], tasks: { open: 0, done: 0, team: 0 }, live: false, isRemote: true,
 };
-const LIST_VALUE = { self: SELF, peers: [PEER, OFFLINE_PEER], sessions: [LOCAL_SESSION, REMOTE_SESSION, OFFLINE_SESSION], stats: { local: 1, remote: 2, peers: 2, memoryUsedBytes: 123456, memoryLimitBytes: 1073741824 }, version: '5.0.0', minVersion: '5.0.0' };
+const LIST_VALUE = { self: SELF, peers: [PEER, OFFLINE_PEER], sessions: [LOCAL_SESSION, REMOTE_SESSION, OFFLINE_SESSION], stats: { local: 1, remote: 2, peers: 2, memoryUsedBytes: 123456, memoryLimitBytes: 1073741824 }, version: '5.5.0', minVersion: '5.5.0', codename: 'Ink' };
 const HISTORY_VALUE = {
   sessionId: REMOTE_SESSION.sessionId, deviceId: PEER.deviceId, title: REMOTE_SESSION.title,
   transcript: [
@@ -399,7 +400,8 @@ check('renders a peer name', first.html.includes(PEER.name), first.html.slice(0,
 check('renders the offline peer name', first.html.includes(OFFLINE_PEER.name));
 check('renders the auto-detected device models', first.html.includes(SELF.deviceModel) && first.html.includes(PEER.deviceModel));
 check('renders the 1 GiB memory space', first.html.includes('记忆空间') && first.html.includes('1.0 GB'));
-check('renders the relay URL and fingerprint', first.html.includes(SELF.relayUrl) && first.html.includes(SELF.fingerprint.slice(0, 24)));
+check('renders the relay URL and DeepSeek account login, not a key fingerprint', first.html.includes(SELF.relayUrl) && first.html.includes('测试账号') && !first.html.includes('密钥指纹'));
+check('renders the v5.5.0 Ink badge', first.html.includes('v5.5.0') && first.html.includes('Ink'));
 check('renders the connected dot + label', first.html.includes('dc_dot_connected') && first.html.includes('已连接'));
 check('renders local and remote session titles', first.html.includes(LOCAL_SESSION.title) && first.html.includes(REMOTE_SESSION.title));
 check('renders task chips', first.html.includes('待办 2') && first.html.includes('完成 1') && first.html.includes('目标'));
@@ -537,17 +539,22 @@ const offlineTextarea = find(offlineTree, (node) => node.type === 'textarea');
 check('offline owner disables the composer', offlineTextarea?.props?.disabled === true);
 check('offline owner is named in the composer hint', serialize(offlineTree).includes('当前离线'));
 
-/* ---------------------------------------------------------------- 7. unconfigured */
+/* ------------------------------------------------------- 7. signed out of DSH */
 const blank = await renderPanel(makeFetch({
-  listValue: { self: { ...SELF, relayUrl: '', connected: false, channelShort: '', fingerprint: '' }, peers: [], sessions: [], stats: { local: 0, remote: 0, peers: 0 } },
+  listValue: {
+    ...LIST_VALUE,
+    self: { ...SELF, signedIn: false, keySource: undefined, accountName: '', relayUrl: '', connected: false, channelShort: '', fingerprint: '' },
+    peers: [], sessions: [], stats: { local: 0, remote: 0, peers: 0 },
+  },
 }));
 const blankHtml = serialize(blank.tree);
-check('unconfigured panel explains the station flow in one paragraph', blankHtml.includes('还没有中继站') && blankHtml.includes('一键生成中继站'));
-check('unconfigured panel offers the settings form + ciphertext warning', blankHtml.includes('data-dc="settings"') && blankHtml.includes('中继只会看到密文'));
-check('unconfigured dot is shown', blankHtml.includes('dc_dot_unconfigured') && blankHtml.includes('未配置'));
-check('settings form offers a one-click station button', find(blank.tree, (node) => node.type === 'button' && textOf(node) === '一键生成中继站') !== null);
+check('signed-out panel says DeepConnect signs in with the DSH DeepSeek account, no key needed', blankHtml.includes('登录 DeepSeek 账号') && blankHtml.includes('无需密钥'));
+check('signed-out panel offers the settings form + ciphertext warning', blankHtml.includes('data-dc="settings"') && blankHtml.includes('中继只会看到密文'));
+check('signed-out dot is shown', blankHtml.includes('dc_dot_signedOut') && blankHtml.includes('未登录账号'));
+check('settings form has no manual station button', find(blank.tree, (node) => node.type === 'button' && textOf(node) === '一键生成中继站') === null);
 const joinInput = find(blank.tree, (node) => node.type === 'input' && node.props.type === 'text' && node.props['aria-label'] === '加入别人的中继站');
-check('settings form offers a station join input', joinInput !== null);
+check('settings form has no invite-link input', joinInput === null);
+check('signed-out panel never renders the old manual station copy', !blankHtml.includes('链接就是邀请'));
 const deviceInput = find(blank.tree, (node) => node.type === 'input' && node.props.type === 'text' && node.props['aria-label'] === '这台设备的名称');
 deviceInput?.props.onChange({ target: { value: 'MacBook Pro' } });
 blank.renderer.render();
@@ -557,14 +564,8 @@ saveButton?.props?.onClick({});
 await settle();
 const configureCall = globalThis.fetch.calls.find((b) => b.action === 'configure');
 check('saving posts configure with the edited device name', configureCall?.deviceName === 'MacBook Pro', JSON.stringify(configureCall));
-check('v3 settings no longer post a relay URL', configureCall?.relayUrl === undefined, JSON.stringify(configureCall));
-joinInput?.props?.onChange?.({ target: { value: 'https://station.example.com#invite-token-0123456789' } });
-blank.renderer.render();
-const joinButton = find(blank.renderer.render(), (node) => node.type === 'button' && textOf(node) === '加入');
-joinButton?.props?.onClick({});
-await settle();
-const joinCall = globalThis.fetch.calls.find((b) => b.action === 'station-join');
-check('joining posts station-join with the pasted link', joinCall?.link === 'https://station.example.com#invite-token-0123456789', JSON.stringify(joinCall));
+check('settings never post a relay URL, passphrase or autoAccount flag', configureCall?.relayUrl === undefined && configureCall?.secret === undefined && configureCall?.autoAccount === undefined, JSON.stringify(configureCall));
+check('no manual station-join action exists', !globalThis.fetch.calls.some((b) => b.action === 'station-join'));
 
 /* --------------------------------------------- 7b. one-click update (4.0.0) */
 const settingsButton = find(first.tree, (node) => node.type === 'button' && textOf(node) === '设置');
@@ -573,6 +574,8 @@ await settle();
 const settingsTree = first.renderer.render();
 const settingsHtml = serialize(settingsTree);
 check('settings offers a one-click check-and-update', settingsHtml.includes('检查并更新'));
+check('settings has no key / passphrase / invite-link inputs', !settingsHtml.includes('aria-label="共享口令') && !settingsHtml.includes('aria-label="访问令牌') && !settingsHtml.includes('aria-label="邀请链接') && !settingsHtml.includes('密钥指纹'));
+check('settings explains the DeepSeek account is the login', settingsHtml.includes('DeepSeek 账号') && settingsHtml.includes('登录同一个 DeepSeek 账号'));
 const installButton = find(settingsTree, (node) => node.type === 'button' && textOf(node) === '检查并更新');
 installButton?.props?.onClick({});
 await settle();
@@ -591,11 +594,11 @@ check('settings shows a scannable QR for phone access', phoneHtml.includes('api.
 const autoPanel = await renderPanel(makeFetch({
   listValue: {
     ...LIST_VALUE,
-    self: { ...SELF, autoAccount: true, relayUrl: '', connected: false, discoveryUrl: 'https://ntfy.sh' },
+    self: { ...SELF, autoAccount: true, signedIn: true, relayUrl: '', connected: false, discoveryUrl: 'https://ntfy.sh' },
     peers: [],
     sessions: [],
     stats: { local: 0, remote: 0, peers: 0, memoryUsedBytes: 0, memoryLimitBytes: 1073741824 },
-    discovery: { enabled: true, endpoint: 'https://ntfy.sh', topic: 'dsh-dc-v5-0-0-test', connected: true, error: '', peers: 0 },
+    discovery: { enabled: true, endpoint: 'https://ntfy.sh', topic: 'dsh-dc-p4-test', connected: true, error: '', peers: 0 },
   },
 }));
 const autoSettingsButton = find(autoPanel.tree, (node) => node.type === 'button' && textOf(node) === '设置');
@@ -606,18 +609,19 @@ const autoHeaderHtml = serialize(autoPanel.tree);
 check('auto mode says it is using an automatic relay', autoHeaderHtml.includes('自动中继') && autoHeaderHtml.includes('等待可用中继'));
 check('auto mode shows the same-account discovery card', autoSettingsHtml.includes('同账号自动互联') && autoSettingsHtml.includes('https://ntfy.sh'));
 check('auto mode hides the manual station block', !autoSettingsHtml.includes('一键生成中继站'));
+check('auto mode states that no key is needed', autoSettingsHtml.includes('无需密钥'));
 
-/* ------------------------------------------- 7c. sealed below the 4.0.2 floor */
-const sealedList = { ...LIST_VALUE, version: '4.0.1', minVersion: '4.0.2' };
+/* ------------------------------------------- 7c. sealed below the 5.5.0 floor */
+const sealedList = { ...LIST_VALUE, version: '5.0.0', minVersion: '5.5.0' };
 const sealed = await renderPanel(makeFetch({ listValue: sealedList }));
 const sealedHtml = serialize(sealed.tree);
 check('a build below the floor shows the sealed screen', sealedHtml.includes('此版本已封停'), sealedHtml.slice(0, 160));
 check('the sealed screen hides the panel', !sealedHtml.includes('data-dc="rail"'));
-check('the sealed screen names the upgrade command', sealedHtml.includes('dsh-deep-connect@v4.0.2/install.sh'));
+check('the sealed screen names the upgrade command', sealedHtml.includes('dsh-deep-connect@v5.5.0/install.sh'));
 
-/* ------------------------------------- 7d. V5 flat DSH style (no cosmic skin) */
-check('the old cosmic layer is gone', !first.html.includes('data-dc="cosmos"') && !/dc_cosmos/.test(internal.css));
-check('the skin uses DSH theme tokens without backdrop blur', /var\(--dsw-alias-bg-base\)/.test(internal.css) && !/backdrop-filter/.test(internal.css));
+/* ------------------------------------- 7d. V5.5 Ink skin (no cosmic skin) */
+check('the Ink layer is present and the old cosmic layer is gone', first.html.includes('data-dc="ink"') && !first.html.includes('data-dc="cosmos"') && !/dc_cosmos/.test(internal.css));
+check('the Ink skin uses DSH theme tokens without backdrop blur', /var\(--dsw-alias-bg-base\)/.test(internal.css) && !/backdrop-filter/.test(internal.css) && /\.dc_inkWash\{/.test(internal.css));
 check('the skin keeps the DSH-style device and memory pieces', /\.dc_devModel\{/.test(internal.css) && /\.dc_memoryUsage\{/.test(internal.css));
 
 /* ---------------------------------------------------------------- 8. errors */
@@ -636,10 +640,12 @@ check('formatRelativeTime: now / minutes / hours / days / unknown',
   && internal.formatRelativeTime(0, t) === '时间未知');
 check('basenameOf handles trailing slash and empty', internal.basenameOf('/a/b/c/') === 'c' && internal.basenameOf('') === '');
 check('taskChips hides zero counts', JSON.stringify(internal.taskChips(REMOTE_SESSION, t).map((c) => c.key)) === JSON.stringify(['done', 'team']));
-check('connectionState: connected / offline / unconfigured / connecting',
-  internal.connectionState({ relayUrl: 'wss://x', connected: true }, false, true) === 'connected'
+check('connectionState: signedOut / connected / offline / waiting / unconfigured / connecting',
+  internal.connectionState({ signedIn: false, relayUrl: '', connected: false }, false, true) === 'signedOut'
+  && internal.connectionState({ relayUrl: 'wss://x', connected: true }, false, true) === 'connected'
   && internal.connectionState({ relayUrl: 'wss://x', connected: false }, false, true) === 'offline'
-  && internal.connectionState({ relayUrl: '', connected: false }, false, true) === 'unconfigured'
+  && internal.connectionState({ relayUrl: '', connected: false, autoAccount: true }, false, true) === 'connecting'
+  && internal.connectionState({ relayUrl: '', connected: false, autoAccount: false }, false, true) === 'unconfigured'
   && internal.connectionState({ relayUrl: 'wss://x', connected: false }, true, true) === 'connecting'
   && internal.connectionState(null, false, false) === 'connecting');
 check('sessionGroups: local, peers in roster order, then unknown owners', (() => {

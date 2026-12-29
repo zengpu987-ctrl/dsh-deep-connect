@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Deep Connect",
-    "description": "同一 DeepSeek 账号的多台 DSH 通过云端中继互联：互相看得见对方的会话与任务，点开就能读完整对话，还能把新消息交回拥有那条会话的机器执行。中继只见密文。"
+    "description": "v5.5.0 Ink：只要不同设备的 DSH 登录同一个 DeepSeek 账号并安装本插件，就自动登录同一个 Deep Connect——无需密钥、口令或邀请链接；互通会话与任务，中继只见密文。"
   }
 }
