@@ -236,7 +236,7 @@ const OFFLINE_SESSION = {
   title: '离线机器的会话', updatedAt: Date.now() - 86400000, eventCount: 7,
   userPrompts: ['晚安'], tasks: { open: 0, done: 0, team: 0 }, live: false, isRemote: true,
 };
-const LIST_VALUE = { self: SELF, peers: [PEER, OFFLINE_PEER], sessions: [LOCAL_SESSION, REMOTE_SESSION, OFFLINE_SESSION], stats: { local: 1, remote: 2, peers: 2, memoryUsedBytes: 123456, memoryLimitBytes: 1073741824 }, version: '5.5.0', minVersion: '5.5.0', codename: 'Ink' };
+const LIST_VALUE = { self: SELF, peers: [PEER, OFFLINE_PEER], sessions: [LOCAL_SESSION, REMOTE_SESSION, OFFLINE_SESSION], stats: { local: 1, remote: 2, peers: 2, memoryUsedBytes: 123456, memoryLimitBytes: 1073741824 }, version: '5.5.5', minVersion: '5.5.0', codename: 'Insik' };
 const HISTORY_VALUE = {
   sessionId: REMOTE_SESSION.sessionId, deviceId: PEER.deviceId, title: REMOTE_SESSION.title,
   transcript: [
@@ -380,9 +380,13 @@ check('every CSS class uses the dc_ prefix', (() => {
 check('CSS has no hard-coded colors', !/(#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\()/.test(internal.css), (internal.css.match(/#[0-9a-fA-F]{3,8}|rgba?\(|hsla?\(/g) ?? []).slice(0, 4).join(','));
 
 /* ---------------------------------------------------------------- 4. render */
-async function renderPanel(fetchStub) {
+async function renderPanel(fetchStub, options = {}) {
   globalThis.fetch = fetchStub;
-  const connector = internal.createConnector((key) => internal.zh[key] ?? key);
+  const reveals = [];
+  const revealSession = typeof options.revealSession === 'function'
+    ? options.revealSession
+    : async (sessionId) => { reveals.push(sessionId); return true; };
+  const connector = internal.createConnector((key) => internal.zh[key] ?? key, { revealSession });
   const renderer = createRenderer(React);
   const props = { t: (key) => internal.zh[key] ?? key, store: connector.store, actions: connector.actions };
   // Render the BODY, not `Panel`: Panel now catches and renders the error, so
@@ -391,7 +395,7 @@ async function renderPanel(fetchStub) {
   renderer.render();
   await settle();
   const tree = renderer.render();
-  return { connector, renderer, tree, html: serialize(tree), props };
+  return { connector, renderer, tree, html: serialize(tree), props, reveals };
 }
 
 const first = await renderPanel(makeFetch());
@@ -401,8 +405,8 @@ check('renders the offline peer name', first.html.includes(OFFLINE_PEER.name));
 check('renders the auto-detected device models', first.html.includes(SELF.deviceModel) && first.html.includes(PEER.deviceModel));
 check('renders the 1 GiB memory space', first.html.includes('记忆空间') && first.html.includes('1.0 GB'));
 check('renders the relay URL and DeepSeek account login, not a key fingerprint', first.html.includes(SELF.relayUrl) && first.html.includes('测试账号') && !first.html.includes('密钥指纹'));
-check('renders the v5.5.0 Ink badge', first.html.includes('v5.5.0') && first.html.includes('Ink'));
-check('the client state keeps the Ink codename so the badge reads v5.5.0 · Ink', first.connector.store.getSnapshot().codename === 'Ink' && first.html.includes('v5.5.0 · Ink'));
+check('renders the v5.5.5 Insik badge', first.html.includes('v5.5.5') && first.html.includes('Insik'));
+check('the client state keeps the Insik codename so the badge reads v5.5.5 · Insik', first.connector.store.getSnapshot().codename === 'Insik' && first.html.includes('v5.5.5 · Insik'));
 check('renders the connected dot + label', first.html.includes('dc_dot_connected') && first.html.includes('已连接'));
 check('renders local and remote session titles', first.html.includes(LOCAL_SESSION.title) && first.html.includes(REMOTE_SESSION.title));
 check('renders task chips', first.html.includes('待办 2') && first.html.includes('完成 1') && first.html.includes('目标'));
@@ -429,12 +433,14 @@ const selectedHtml = serialize(first.renderer.render());
 check('selecting a device shows its command box', selectedHtml.includes('给这台设备发命令'));
 check('selecting a device shows its model and added date', selectedHtml.includes('设备型号') && selectedHtml.includes('Studio Mac · Apple M3') && selectedHtml.includes('添加日期'));
 check('selecting a device narrows the list to its sessions', selectedHtml.includes(REMOTE_SESSION.title) && !selectedHtml.includes(LOCAL_SESSION.title));
-const inheritButton = find(first.renderer.render(), (node) => node.type === 'button' && textOf(node) === '继承到本机');
-check('a remote row offers inherit here', inheritButton !== null);
+const inheritButton = find(first.renderer.render(), (node) => node.type === 'button' && textOf(node) === '接续');
+check('a remote row offers 接续', inheritButton !== null);
+check('the 接续 tooltip names the remote owner instead of a raw placeholder', typeof inheritButton?.props?.title === 'string' && inheritButton.props.title.includes(PEER.name) && !inheritButton.props.title.includes('{name}'), inheritButton?.props?.title);
 inheritButton?.props?.onClick({});
 await settle();
 const inheritCall = globalThis.fetch.calls.find((b) => b.action === 'inherit');
 check('row inherit posts inherit with the owner and session', inheritCall?.deviceId === PEER.deviceId && inheritCall?.sessionId === REMOTE_SESSION.sessionId, JSON.stringify(inheritCall));
+check('row 接续 opens the inherited conversation in this device\'s chat', first.reveals.includes('session-inherited-1'), JSON.stringify(first.reveals));
 
 /* ------------------------------------- 4c. task content + hand-off (3.0.2) */
 const taskHtml = first.html;
@@ -509,16 +515,27 @@ const steerCall = globalThis.fetch.calls.find((b) => b.action === 'prompt' && b.
 check('插话 posts mode=steer', steerCall?.text === '插一句' && steerCall?.deviceId === PEER.deviceId, JSON.stringify(steerCall));
 
 /* ------------------------------------- 5b. continue in a chosen local workspace */
-const workspacePicker = find(first.renderer.render(), (node) => node.type === 'select' && node.props?.['aria-label'] === '接手到本机工作区');
+const workspacePicker = find(first.renderer.render(), (node) => node.type === 'select' && node.props?.['aria-label'] === '接续到本机工作区');
 check('the remote reader offers a local workspace picker', workspacePicker !== null);
 workspacePicker?.props?.onChange?.({ target: { value: 'ws-self' } });
 first.renderer.render();
-const takeOverButton = find(first.renderer.render(), (node) => node.type === 'button' && textOf(node) === '接手并继续');
-check('the remote reader offers take-over-and-continue', takeOverButton !== null);
+const takeOverButton = find(first.renderer.render(), (node) => node.type === 'button' && textOf(node) === '接续并执行');
+check('the remote reader offers 接续并执行', takeOverButton !== null);
 takeOverButton?.props?.onClick?.({});
 await settle();
 const takeOverCall = globalThis.fetch.calls.filter((b) => b.action === 'inherit' && b.run === true).at(-1);
 check('take over posts inherit with run:true and the chosen workspace', takeOverCall?.workspaceId === 'ws-self' && takeOverCall?.deviceId === PEER.deviceId, JSON.stringify(takeOverCall));
+check('接续并执行 also opens the inherited conversation in this device\'s chat', first.reveals.filter((id) => id === 'session-inherited-1').length >= 2, JSON.stringify(first.reveals));
+
+// Navigation is best-effort: the copied local session still exists even if the
+// host app cannot open it immediately, so the panel must keep a useful notice.
+const fallbackPanel = await renderPanel(makeFetch(), { revealSession: async () => false });
+fallbackPanel.connector.store.update((draft) => { draft.selectedDevice = PEER.deviceId; });
+fallbackPanel.renderer.render();
+const fallbackButton = find(fallbackPanel.renderer.render(), (node) => node.type === 'button' && textOf(node) === '接续');
+fallbackButton?.props?.onClick({});
+await settle();
+check('when opening is unavailable the panel keeps the local session notice', serialize(fallbackPanel.renderer.render()).includes('已接续为本机会话'), serialize(fallbackPanel.renderer.render()).slice(0, 300));
 
 
 /* ---------------------------------------------------------------- 6. offline */
@@ -621,7 +638,7 @@ check('the sealed screen hides the panel', !sealedHtml.includes('data-dc="rail"'
 check('the sealed screen names the upgrade command', sealedHtml.includes('dsh-deep-connect@v5.5.0/install.sh'));
 
 /* ------------------------------------- 7d. V5.5 Ink skin (no cosmic skin) */
-check('the Ink layer is present and the old cosmic layer is gone', first.html.includes('data-dc="ink"') && !first.html.includes('data-dc="cosmos"') && !/dc_cosmos/.test(internal.css));
+check('the Insik/Ink layer is present and the old cosmic layer is gone', first.html.includes('data-dc="ink"') && !first.html.includes('data-dc="cosmos"') && !/dc_cosmos/.test(internal.css));
 check('the Ink skin uses DSH theme tokens without backdrop blur', /var\(--dsw-alias-bg-base\)/.test(internal.css) && !/backdrop-filter/.test(internal.css) && /\.dc_inkWash\{/.test(internal.css));
 check('the skin keeps the DSH-style device and memory pieces', /\.dc_devModel\{/.test(internal.css) && /\.dc_memoryUsage\{/.test(internal.css));
 

@@ -568,6 +568,7 @@ try {
 
   section('v3: station surface, invite links, version compare');
   check(listA.version === PLUGIN_VERSION && listA.protocol === 4 && listA.edition === 'Pro', `the panel reports V5 Pro (${listA.version}/${listA.protocol}/${listA.edition})`);
+  check(listA.codename === 'Insik' && PLUGIN_VERSION === '5.5.5', `the panel reports the v5.5.5 Insik release (${listA.codename}/${PLUGIN_VERSION})`);
   check(listA.station !== null && typeof listA.station === 'object' && listA.station.link === '', 'a machine with no station reports an empty station');
   check(listA.update !== null && typeof listA.update === 'object' && listA.update.current === PLUGIN_VERSION, 'the update block reports the current version');
   const { parseStationLink, stationLink } = await import('../plugin/host/station.js');

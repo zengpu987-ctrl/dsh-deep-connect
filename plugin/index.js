@@ -1669,7 +1669,7 @@ export function apply(ctx, config) {
       minVersion: MIN_VERSION,
       protocol: PROTOCOL_VERSION,
       edition: 'Pro',
-      codename: 'Ink',
+      codename: 'Insik',
       station: stationView(),
       discovery,
       mobile: mobileView(),

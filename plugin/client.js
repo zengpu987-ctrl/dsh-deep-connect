@@ -411,8 +411,8 @@ function compareVersions(a, b) {
 			accountSignedIn: '已登录 · 自动加入',
 			accountIdSignedIn: '当前登录：{name}',
 			accountSignedOut: '未登录 DeepSeek 账号',
-			inkBadge: 'Ink',
-			inkHint: 'Ink 主题',
+			inkBadge: 'Insik',
+			inkHint: 'Insik 主题',
 			signedOutTitle: '请先登录 DeepSeek 账号',
 			signedOutBody: '在 DSH 登录 DeepSeek 账号后，本机会自动登录 DeepConnect；不需要密钥、口令或邀请链接。另一台设备只要也在 DSH 登录同一个账号并安装了本插件，就会出现在这里。',
 			accountLoginHint: 'DeepConnect 的登录方式就是 DSH 的 DeepSeek 账号：只要不同设备的 DSH 登录同一个账号并安装本插件，就会自动进入同一个 DeepConnect，无需任何密钥。',
@@ -474,10 +474,10 @@ function compareVersions(a, b) {
 			sentSteer: '已插话到运行中的对话',
 			composerOffline: '{name} 当前离线，无法投喂：等它上线后再发送。',
 			composerHint: '发送 = 排队下一条；插话 = 送进正在运行的这一轮。',
-			inherit: '继承到本机',
-			inheriting: '正在继承…',
-			inheritedToast: '已继承为本机会话 {id}（{n} 条事件），刷新会话列表即可继续',
-			inheritHint: '继承 = 把这条会话的完整事件复制成一条本机会话，用本机模型和工具接着干；原会话仍留在 {name} 上。',
+			inherit: '接续到本机',
+			inheriting: '正在接续…',
+			inheritedToast: '已接续为本机会话 {id}（{n} 条事件）',
+			inheritHint: '接续 = 把这条会话的完整事件复制成一条本机会话并直接打开本机对话，用本机模型和工具接着干；原会话仍留在 {name} 上。',
 			syncDone: '全文已同步 {n}/{m}',
 			syncRunning: '正在同步全文…',
 			updateInstall: '检查并更新',
@@ -547,9 +547,9 @@ function compareVersions(a, b) {
 			remoteAssist: '远程协助',
 			remoteAssistHint: '你正在控制 {name} 上的对话：可以发消息、插话，或把这条对话接手到本机继续。',
 			remoteDisabled: '对端关闭了远程协助，无法发送消息或命令。',
-			inheritWorkspace: '接手到本机工作区',
+			inheritWorkspace: '接续到本机工作区',
 			inheritWorkspaceDefault: '默认工作区（本机默认目录）',
-			relayContinue: '接手并继续',
+			relayContinue: '接续并执行',
 			deviceCommand: '远程协助 · 给这台设备发命令',
 			tasksTitle: '任务与状态',
 			noTasks: '这台设备没有任务记录。',
@@ -570,12 +570,12 @@ function compareVersions(a, b) {
 			commandEffort: '思考强度',
 			commandEffortDefault: '模型默认',
 			taskSent: '命令已下发，对方正在执行',
-			inheritRow: '继承到本机',
+			inheritRow: '接续',
 			relayTask: '接力到本机',
 			taskContent: '任务内容',
-			taskRelayed: '已继承到本机会话 {id}',
-			taskRelayedRunning: '已接力到本机会话 {id}，正在本机执行',
-			taskRelayedRunFailed: '已接力到本机会话 {id}，但本机启动执行失败：{error}',
+			taskRelayed: '已接续为本机会话 {id}',
+			taskRelayedRunning: '已接续到本机会话 {id}，正在本机执行',
+			taskRelayedRunFailed: '已接续到本机会话 {id}，但本机启动执行失败：{error}',
 			taskMore: '还有 {n} 项',
 			deviceSessions: '会话 {n}',
 			selectDevice: '选择左侧设备查看任务',
@@ -634,8 +634,8 @@ function compareVersions(a, b) {
 			accountSignedIn: 'signed in · auto-joined',
 			accountIdSignedIn: 'Signed in as {name}',
 			accountSignedOut: 'Not signed in to DeepSeek',
-			inkBadge: 'Ink',
-			inkHint: 'Ink theme',
+			inkBadge: 'Insik',
+			inkHint: 'Insik theme',
 			signedOutTitle: 'Sign in to DeepSeek first',
 			signedOutBody: 'After DSH signs in to a DeepSeek account, this machine joins DeepConnect automatically — no key, passphrase or invite link. Any other device signed in to the same account with this plugin installed appears here.',
 			accountLoginHint: 'DeepConnect signs in with the DSH DeepSeek account: as long as every device is signed in to the same account and has this plugin installed, they land in the same DeepConnect — no key needed.',
@@ -697,10 +697,10 @@ function compareVersions(a, b) {
 			sentSteer: 'Interjected into the running turn',
 			composerOffline: '{name} is offline right now — wait until it is back before sending.',
 			composerHint: 'Send queues the next turn; Interject reaches the turn that is running now.',
-			inherit: 'Inherit here',
-			inheriting: 'Inheriting…',
-			inheritedToast: 'Inherited as local session {id} ({n} events) — refresh the session list to continue it',
-			inheritHint: 'Inherit copies this conversation’s full event log into a new local session so this machine’s model and tools continue the work; the original stays on {name}.',
+			inherit: 'Continue here',
+			inheriting: 'Continuing…',
+			inheritedToast: 'Continued as local session {id} ({n} events)',
+			inheritHint: 'Continue copies this conversation’s full event log into a new local session and opens it in this device’s chat so this machine’s model and tools continue the work; the original stays on {name}.',
 			syncDone: 'Bodies synced {n}/{m}',
 			syncRunning: 'Syncing conversation bodies…',
 			updateInstall: 'Check and update',
@@ -772,7 +772,7 @@ function compareVersions(a, b) {
 			remoteDisabled: 'The other device turned off remote assistance; messages and commands are disabled.',
 			inheritWorkspace: 'Continue in local workspace',
 			inheritWorkspaceDefault: 'Default workspace (this machine’s default directory)',
-			relayContinue: 'Take over and continue',
+			relayContinue: 'Continue and run',
 			tasksTitle: 'Tasks and status',
 			noTasks: 'This device has no task records.',
 			taskOpen: '{n} open',
@@ -793,12 +793,12 @@ function compareVersions(a, b) {
 			commandEffort: 'Reasoning effort',
 			commandEffortDefault: 'Model default',
 			taskSent: 'Command delivered — the other machine is running it',
-			inheritRow: 'Inherit here',
+			inheritRow: 'Continue',
 			relayTask: 'Relay here',
 			taskContent: 'Task content',
-			taskRelayed: 'Inherited as local session {id}',
-			taskRelayedRunning: 'Relayed to local session {id} — running on this machine',
-			taskRelayedRunFailed: 'Relayed to local session {id}, but starting it here failed: {error}',
+			taskRelayed: 'Continued as local session {id}',
+			taskRelayedRunning: 'Continued in local session {id} — running on this machine',
+			taskRelayedRunFailed: 'Continued in local session {id}, but starting it here failed: {error}',
 			taskMore: '{n} more',
 			deviceSessions: '{n} sessions',
 			selectDevice: 'Pick a device on the left to see its tasks',
@@ -860,9 +860,13 @@ function compareVersions(a, b) {
 		 * the panel calls. State lives in the store; this object owns I/O and life
 		 * cycle only.
 		 * @param t - the bound dictionary lookup.
+		 * @param [options] - Host-shell hooks used by “接续”.
+		 * @param [options.revealSession] - refresh the local session list and open the
+		 *   inherited conversation in this device's chat; resolves true when opened.
 		 */
-		function createConnector(t) {
+		function createConnector(t, options = {}) {
 			const store = foldState(initialState());
+			const revealSession = typeof options?.revealSession === 'function' ? options.revealSession : undefined;
 			/** Every fetch still in flight, so unmount can cut them. */
 			const controllers = new Set();
 			let disposed = false;
@@ -1234,8 +1238,11 @@ function compareVersions(a, b) {
 						};
 						if (runError !== '') draft.error = runError;
 					});
-					// The new session is local; rebuild the merged view so it appears.
-					await load(true);
+					// “接续” should land the user in the local conversation, not leave
+					// them in this panel guessing where the copy went. If the shell
+					// cannot open it, keep the notice and rebuild the local view.
+					const opened = await openInherited(id);
+					if (!opened) await load(true);
 					return true;
 				} catch (error) {
 					if (disposed) return false;
@@ -1337,11 +1344,22 @@ function compareVersions(a, b) {
 							: { text: t('taskRelayed').replace('{id}', shortOf(localId, 22)), mode: 'system', at: Date.now() };
 						if (runError !== '') draft.error = runError;
 					});
-					await load(true);
+					const opened = await openInherited(localId);
+					if (!opened) await load(true);
 					return true;
 				} catch (error) {
 					if (disposed) return false;
 					store.update((draft) => { draft.pending = false; draft.error = messageOf(error, t); });
+					return false;
+				}
+			}
+
+			/** Open an inherited local session through the DSH shell, if available. */
+			async function openInherited(sessionId) {
+				if (revealSession === undefined || typeof sessionId !== 'string' || sessionId === '') return false;
+				try {
+					return (await revealSession(sessionId)) === true;
+				} catch {
 					return false;
 				}
 			}
@@ -1662,6 +1680,7 @@ function compareVersions(a, b) {
 			const cwd = basenameOf(entry?.cwd);
 			const size = formatBytes(entry?.sizeBytes);
 			const sessionId = typeof entry?.sessionId === 'string' ? entry.sessionId : '';
+			const ownerName = typeof entry?.ownerName === 'string' && entry.ownerName !== '' ? entry.ownerName : t('thisDevice');
 			return h(
 				'li',
 				{ className: 'dc_row', 'data-dc': 'session' },
@@ -1688,7 +1707,7 @@ function compareVersions(a, b) {
 					{ title: t('openReader'), 'aria-label': `${t('openReader')}: ${title}` },
 				),
 				typeof onInherit === 'function'
-					? button('dc_rowAction', t('inheritRow'), () => onInherit(entry), { title: t('inheritHint') })
+					? button('dc_rowAction', t('inheritRow'), () => onInherit(entry), { title: t('inheritHint').replace('{name}', ownerName) })
 					: null,
 			);
 		}
@@ -1920,6 +1939,7 @@ function compareVersions(a, b) {
 			const sessions = Array.isArray(state.sessions) ? state.sessions : [];
 			const peers = Array.isArray(state.peers) ? state.peers : [];
 			const stats = state.stats !== null && typeof state.stats === 'object' ? state.stats : null;
+			const sentNotice = state.sent !== null && typeof state.sent === 'object' && Date.now() - Number(state.sent.at ?? 0) < SENT_MS ? state.sent : null;
 			// v5.5: DeepConnect signs in with DSH. Signed out means one honest
 			// prompt to sign in, not a key or invite-link form.
 			const signedOut = state.status === 'ready' && self !== null && self.signedIn === false;
@@ -2322,6 +2342,7 @@ function compareVersions(a, b) {
 					? div('dc_scroll', settings)
 					: div(
 						'dc_body',
+						sentNotice === null ? null : div('dc_notice', span('dc_sent', sentNotice.text, { role: 'status' })),
 						autoMode && String(self?.relayUrl ?? '') === '' ? div('dc_notice', span('dc_errorText', t('autoDiscoveryWaiting'))) : null,
 						stats === null ? null : para('dc_note dc_bodyNote', t('statsLine')
 							.replace('{local}', String(count(stats.local)))
@@ -2546,7 +2567,42 @@ function compareVersions(a, b) {
 					tag.remove();
 				};
 			}, 'deep-connect: styles');
-			const connector = createConnector(t);
+			/**
+			 * Let “接续” leave this panel for the newly inherited local conversation.
+			 * The client session catalog must be refreshed first: DSH's openSession
+			 * rejects ids it has not listed yet.
+			 */
+			const revealSession = async (sessionId) => {
+				if (typeof sessionId !== 'string' || sessionId === '') return false;
+				const get = (name) => {
+					try {
+						return typeof ctx.get === 'function' ? ctx.get(name) : undefined;
+					} catch {
+						return undefined;
+					}
+				};
+				const sessions = get('sessions');
+				const uiWorkspace = get('uiWorkspace');
+				if (uiWorkspace === undefined || typeof uiWorkspace.openSession !== 'function') return false;
+				for (let attempt = 0; attempt < 5; attempt += 1) {
+					if (sessions !== undefined && typeof sessions.refresh === 'function') {
+						try {
+							await sessions.refresh();
+						} catch {
+							/* list refresh is best-effort; try opening anyway */
+						}
+					}
+					try {
+						uiWorkspace.openSession(sessionId);
+						return true;
+					} catch {
+						if (attempt === 4) return false;
+						await new Promise((resolve) => setTimeout(resolve, 120));
+					}
+				}
+				return false;
+			};
+			const connector = createConnector(t, { revealSession });
 			ctx.effect(() => () => connector.dispose(), 'deep-connect: connector');
 			ctx.slots.inject('main', () => ctx.slots.register({
 				name: 'main',

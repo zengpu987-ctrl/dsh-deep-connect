@@ -3,7 +3,7 @@
 # One Host row that owns the relay socket, indexes this machine's conversations,
 # and answers both the browser panel and the peer machines.
 #
-# v5.5.0 “Ink”: DeepConnect signs in with the DSH DeepSeek account. Installing
+# v5.5.5 “Insik”: DeepConnect signs in with the DSH DeepSeek account. Installing
 # this plugin on devices whose DSH is signed in to the same account is enough —
 # no passphrase, relay key or invite link is ever entered. The plugin derives
 # its encryption key locally from the account, discovers same-account devices,

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Deep Connect",
-    "description": "v5.5.0 Ink: any device whose DSH is signed in to the same DeepSeek account signs in to the same Deep Connect automatically with this plugin installed — no key, passphrase or invite link. Conversations and tasks are shared through a relay that only sees ciphertext."
+    "description": "v5.5.5 Insik: any device whose DSH is signed in to the same DeepSeek account signs in to the same Deep Connect automatically with this plugin installed — no key, passphrase or invite link. Conversations and tasks are shared through a relay that only sees ciphertext, and 'Continue' opens a remote conversation in this device's chat."
   }
 }

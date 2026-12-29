@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-deep-connect",
-  "version": "5.5.0",
+  "version": "5.5.5",
   "private": true,
-  "description": "Deep Connect Pro v5.5.0 Ink for the DeepSeek Harness Web UI: devices signed in to the same DeepSeek account sign in to the same DeepConnect automatically — no key, passphrase or invite link — then share conversations, tasks and up to 1 GB of memory through an end-to-end encrypted relay that only sees a hashed channel and ciphertext.",
+  "description": "Deep Connect Pro v5.5.5 Insik for the DeepSeek Harness Web UI: devices signed in to the same DeepSeek account sign in to the same DeepConnect automatically — no key, passphrase or invite link — then share conversations, tasks and up to 1 GB of memory through an end-to-end encrypted relay that only sees a hashed channel and ciphertext. Remote conversations can be continued directly into this device's chat.",
   "type": "module",
   "exports": {
     ".": "./index.js",

@@ -10,8 +10,8 @@
  *
  * @module dsh-deep-connect/version
  */
-/** V5.5.0 “Ink”: DeepConnect signs in with the DSH DeepSeek account alone. */
-export const PLUGIN_VERSION = '5.5.0';
+/** V5.5.5 “Insik”: 接续 copies a remote conversation into this device's chat. */
+export const PLUGIN_VERSION = '5.5.5';
 /** Versions below this are refused by the station and sealed by the panel. */
 export const MIN_VERSION = '5.5.0';
 

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Deep Connect",
-    "description": "v5.5.0 Ink：只要不同设备的 DSH 登录同一个 DeepSeek 账号并安装本插件，就自动登录同一个 Deep Connect——无需密钥、口令或邀请链接；互通会话与任务，中继只见密文。"
+    "description": "v5.5.5 Insik：只要不同设备的 DSH 登录同一个 DeepSeek 账号并安装本插件，就自动登录同一个 Deep Connect——无需密钥、口令或邀请链接；互通会话与任务，并可在远程对话点「接续」直接在本机对话里继续，中继只见密文。"
   }
 }
