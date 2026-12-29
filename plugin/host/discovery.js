@@ -34,6 +34,25 @@ const MAX_PRESENCES = 128;
 const TOPIC_LABEL = 'dsh-dc';
 
 /**
+ * Order the devices that offer a relay for the account room.
+ *
+ * A publicly reachable station is always preferred (every same-account device
+ * can join it, even across networks). Among equally reachable stations the one
+ * alive longest wins, so an existing healthy room is stable. LAN-only stations
+ * remain as a fallback so devices on the same network still connect while a
+ * public tunnel is unavailable or rate limited.
+ */
+export function rankStationCandidates(presences) {
+  return (Array.isArray(presences) ? presences : [])
+    .filter((presence) => presence !== null && typeof presence === 'object' && presence.station !== null && presence.station !== undefined)
+    .sort((left, right) => (
+      Number(right.station?.public === true) - Number(left.station?.public === true)
+      || Number(left.station?.startedAt ?? 0) - Number(right.station?.startedAt ?? 0)
+      || String(left.deviceId).localeCompare(String(right.deviceId))
+    ));
+}
+
+/**
  * Topic name for one account channel and one wire protocol.
  *
  * The account alone decides the room; the protocol keeps incompatible wire

@@ -33,7 +33,7 @@ import { SessionAdapter } from './host/sessions.js';
 import { createInheritedSession } from './host/inherit.js';
 import { RelayStation, adoptStation, openTunnel, parseStationLink, stationLink, findCloudflared, lanAddress } from './host/station.js';
 import { MobileGateway } from './host/mobile.js';
-import { AccountDiscovery, DEFAULT_DISCOVERY_URL } from './host/discovery.js';
+import { AccountDiscovery, DEFAULT_DISCOVERY_URL, rankStationCandidates } from './host/discovery.js';
 import { detectDeviceModel } from './host/device.js';
 import { PLUGIN_VERSION, MIN_VERSION, compareVersion } from './host/version.js';
 import { httpsGetJson, httpsDownload, curlGet } from './host/net.js';
@@ -79,6 +79,8 @@ const KIND = {
 const MAX_EXPORT_BYTES = 12 * 1024 * 1024;
 /** Wait this long for peers to announce before offering our own relay station. */
 const AUTO_HOST_GRACE_MS = 6_000;
+/** How often a LAN-only station retries getting a public tunnel (quick tunnels are rate limited). */
+const AUTO_PUBLIC_RETRY_MS = 120_000;
 /** How often stale discovery entries are pruned and the relay election is re-run. */
 const AUTO_RECONCILE_MS = 5_000;
 
@@ -1123,18 +1125,18 @@ export function apply(ctx, config) {
   /**
    * What this device announces to the account's discovery topic.
    *
-   * `station` is only offered while this machine is actually hosting a PUBLIC
-   * station. A LAN-only station is not advertised as a candidate because the
-   * other device may be on the other side of the internet.
+   * `station` is offered while this machine is actually hosting one. A public
+   * station is preferred by every peer; a LAN-only station stays advertised so
+   * same-network devices still connect when a public tunnel is unavailable.
    */
   function presencePayload() {
     const identity = store.getIdentity();
     const live = state.station?.describe?.();
-    const station = live?.running === true && live?.public === true && live?.baseUrl && live?.token
+    const station = live?.running === true && live?.baseUrl && live?.token
       ? {
           url: live.baseUrl,
           token: live.token,
-          public: true,
+          public: live.public === true,
           startedAt: Number(live.startedAt ?? 0),
         }
       : null;
@@ -1219,10 +1221,10 @@ export function apply(ctx, config) {
   /**
    * Elect one relay station for the account.
    *
-   * Sticky: the station that has been alive longest wins, so an existing healthy
-   * room is never preempted by a machine that just booted. If no station exists,
-   * the lowest device id that can host (cloudflared present) starts one after
-   * the grace period; everyone else waits for its announcement.
+   * Public stations beat LAN-only stations so remote devices can join; among
+   * equally reachable stations the one alive longest wins. While the room has
+   * no public station, the lowest device id that can host (cloudflared present)
+   * starts one or upgrades its LAN station in place.
    */
   async function reconcileAutoRelay() {
     if (settings.autoAccount !== true || state.key === undefined) return;
@@ -1233,12 +1235,7 @@ export function apply(ctx, config) {
     // Same account + same wire protocol is enough; the plugin build version does
     // not split the room.
     const all = [self, ...peers.filter((presence) => presence.deviceId !== selfId && (presence.proto === undefined || presence.proto === PROTOCOL_VERSION))];
-    const candidates = all
-      .filter((presence) => presence.station !== null && presence.station !== undefined)
-      .sort((left, right) => (
-        Number(left.station?.startedAt ?? 0) - Number(right.station?.startedAt ?? 0)
-        || String(left.deviceId).localeCompare(String(right.deviceId))
-      ));
+    const candidates = rankStationCandidates(all);
     if (candidates.length > 0) {
       const chosen = candidates[0];
       if (chosen.deviceId === selfId) {
@@ -1249,25 +1246,30 @@ export function apply(ctx, config) {
       } else {
         await ensureAutoRelay(chosen.station.url, chosen.station.token, 'join');
       }
-      return;
+    } else {
+      // No station yet. Clear a dead endpoint so the panel honestly says "waiting".
+      await ensureAutoRelay('', '', '');
     }
-    // No station yet. Clear a dead endpoint so the panel honestly says "waiting".
-    await ensureAutoRelay('', '', '');
+    // If the room still has no public station, the designated host starts a
+    // station, or upgrades the LAN station it already runs.
+    const hasPublic = candidates.some((candidate) => candidate.station?.public === true);
     const canHost = all
       .filter((presence) => presence.canHost === true)
       .sort((left, right) => String(left.deviceId).localeCompare(String(right.deviceId)));
     const designated = canHost[0];
     if (
-      designated !== undefined
+      !hasPublic
+      && designated !== undefined
       && designated.deviceId === selfId
       && state.selfCanHost === true
       && now - state.discoveryStartedAt >= AUTO_HOST_GRACE_MS
       && state.autoHostStarting !== true
       && now >= Number(state.autoHostCooldownUntil ?? 0)
-      && now - Number(state.lastAutoHostAttemptAt ?? 0) > 30_000
+      && now - Number(state.lastAutoHostAttemptAt ?? 0) > AUTO_PUBLIC_RETRY_MS
     ) {
       state.lastAutoHostAttemptAt = now;
-      void startAutoStation();
+      if (state.station?.describe?.().running === true) void upgradeAutoStation();
+      else void startAutoStation();
     }
   }
 
@@ -1278,11 +1280,11 @@ export function apply(ctx, config) {
     try {
       const result = await createStation(true);
       if (result.public !== true) {
-        state.stationError = '自动互联：本机中继站没有获得公网入口（Cloudflare 隧道不可用）';
+        // Keep the LAN relay alive: devices on the same network can still meet,
+        // and a later retry upgrades it in place once the tunnel works.
+        state.stationError = '自动互联：公网隧道暂不可用，已保持局域网中继，稍后自动重试';
         log('warn', state.stationError);
-        await state.station?.stop().catch(() => undefined);
-        state.station = undefined;
-        state.autoHostCooldownUntil = Date.now() + 60_000;
+        state.autoHostCooldownUntil = Date.now() + AUTO_PUBLIC_RETRY_MS;
       } else {
         state.stationError = '';
         log('info', `自动互联：本机已托管公网中继站 ${result.baseUrl}`);
@@ -1290,12 +1292,43 @@ export function apply(ctx, config) {
       state.discovery?.refresh();
       await reconcileAutoRelay().catch(() => undefined);
     } catch (error) {
-      state.autoHostCooldownUntil = Date.now() + 60_000;
+      state.autoHostCooldownUntil = Date.now() + AUTO_PUBLIC_RETRY_MS;
       state.stationError = `自动互联：建立中继站失败 ${error instanceof Error ? error.message : String(error)}`;
       log('warn', state.stationError);
       await state.station?.stop().catch(() => undefined);
       state.station = undefined;
       state.discovery?.refresh();
+    } finally {
+      state.autoHostStarting = false;
+    }
+  }
+
+  /** Give the running LAN station a public tunnel without restarting its relay. */
+  async function upgradeAutoStation() {
+    if (state.autoHostStarting === true) return;
+    const station = state.station;
+    if (station === undefined) {
+      await startAutoStation();
+      return;
+    }
+    state.autoHostStarting = true;
+    try {
+      const ok = await station.retryTunnel().catch(() => false);
+      if (ok) {
+        state.stationError = '';
+        const view = station.describe();
+        settings.stationUrl = view.baseUrl;
+        await store.setConfig({ stationUrl: view.baseUrl }).catch(() => undefined);
+        log('info', `自动互联：局域网中继已升级为公网中继站 ${view.baseUrl}`);
+        state.discovery?.refresh();
+      } else {
+        state.stationError = '自动互联：公网隧道暂不可用，已保持局域网中继，稍后自动重试';
+        state.autoHostCooldownUntil = Date.now() + AUTO_PUBLIC_RETRY_MS;
+      }
+      await reconcileAutoRelay().catch(() => undefined);
+    } catch (error) {
+      state.autoHostCooldownUntil = Date.now() + AUTO_PUBLIC_RETRY_MS;
+      state.stationError = `自动互联：公网隧道重试失败 ${error instanceof Error ? error.message : String(error)}`;
     } finally {
       state.autoHostStarting = false;
     }
@@ -2127,13 +2160,13 @@ export function apply(ctx, config) {
         // reload. A LAN-only remnant is stopped so the election can retry.
         const adopted = await adoptStation({ root, log }).catch(() => undefined);
         if (adopted !== undefined) {
-          if (adopted.public === true && adopted.baseUrl !== '') {
+          if (adopted.baseUrl !== '') {
             state.station = adopted;
             state.stationAdopted = true;
             settings.stationRole = 'host';
             settings.stationUrl = adopted.baseUrl;
             settings.stationToken = adopted.token;
-            log('info', `自动互联：接续了上次的公开中继站 ${adopted.baseUrl}`);
+            log('info', `自动互联：接续了上次的${adopted.public === true ? '公开' : '局域网'}中继站 ${adopted.baseUrl}`);
           } else {
             await adopted.stop().catch(() => undefined);
           }

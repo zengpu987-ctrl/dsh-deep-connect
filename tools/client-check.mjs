@@ -402,6 +402,7 @@ check('renders the auto-detected device models', first.html.includes(SELF.device
 check('renders the 1 GiB memory space', first.html.includes('记忆空间') && first.html.includes('1.0 GB'));
 check('renders the relay URL and DeepSeek account login, not a key fingerprint', first.html.includes(SELF.relayUrl) && first.html.includes('测试账号') && !first.html.includes('密钥指纹'));
 check('renders the v5.5.0 Ink badge', first.html.includes('v5.5.0') && first.html.includes('Ink'));
+check('the client state keeps the Ink codename so the badge reads v5.5.0 · Ink', first.connector.store.getSnapshot().codename === 'Ink' && first.html.includes('v5.5.0 · Ink'));
 check('renders the connected dot + label', first.html.includes('dc_dot_connected') && first.html.includes('已连接'));
 check('renders local and remote session titles', first.html.includes(LOCAL_SESSION.title) && first.html.includes(REMOTE_SESSION.title));
 check('renders task chips', first.html.includes('待办 2') && first.html.includes('完成 1') && first.html.includes('目标'));

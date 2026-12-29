@@ -458,6 +458,28 @@ export class RelayStation {
     });
   }
 
+  /**
+   * Try to give an already-running LAN station a public quick tunnel, in place.
+   *
+   * Keeping the relay on the same port means LAN peers stay connected while a
+   * rate-limited tunnel is retried; when the tunnel comes up, the station's
+   * baseUrl upgrades to the public URL and discovery advertises it.
+   * @returns {Promise<boolean>} whether the station is publicly reachable now.
+   */
+  async retryTunnel() {
+    if (this.public === true) return true;
+    if (this.port <= 0 || this.token === '') return false;
+    const binary = await findCloudflared();
+    if (binary === undefined) return false;
+    const publicUrl = await this.#startTunnel(binary, this.port);
+    if (publicUrl === undefined) return false;
+    this.baseUrl = publicUrl;
+    this.public = true;
+    this.error = '';
+    await this.#persist().catch(() => undefined);
+    return true;
+  }
+
   /** Record the station so the next process can adopt it. */
   async #persist() {
     const path = join(this.root, 'station', STATION_FILE);

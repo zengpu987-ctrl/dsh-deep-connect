@@ -11,7 +11,7 @@
  */
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { AccountDiscovery } from '../plugin/host/discovery.js';
+import { AccountDiscovery, rankStationCandidates } from '../plugin/host/discovery.js';
 import { PROTOCOL_VERSION } from '../plugin/host/crypto.js';
 import { PLUGIN_VERSION } from '../plugin/host/version.js';
 
@@ -120,6 +120,16 @@ b.refresh();
 await new Promise((resolve) => setTimeout(resolve, 600));
 check(!received.get('dev-a')?.has('dev-c'), 'a device with a different key cannot open presences');
 check(!received.get('dev-c')?.has('dev-a'), 'a wrong-key device receives no readable presence');
+
+// Relay election: a public station beats any LAN station (so remote devices can
+// join); among equals the oldest station wins.
+const ranked = rankStationCandidates([
+  { deviceId: 'lan-old', station: { url: 'http://172.20.10.12:50701', token: 't', public: false, startedAt: 100 } },
+  { deviceId: 'pub-new', station: { url: 'https://new.trycloudflare.com', token: 't', public: true, startedAt: 200 } },
+  { deviceId: 'pub-old', station: { url: 'https://old.trycloudflare.com', token: 't', public: true, startedAt: 150 } },
+  { deviceId: 'no-station', station: null },
+]);
+check(ranked.map((entry) => entry.deviceId).join(',') === 'pub-old,pub-new,lan-old', 'relay election prefers public stations, then the oldest, and skips devices with no station');
 
 // A different plugin build that speaks the same protocol belongs to the same room:
 // the promise is "same DeepSeek account + plugin installed", not "identical version".

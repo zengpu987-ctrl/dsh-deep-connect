@@ -924,7 +924,8 @@ function compareVersions(a, b) {
 					draft.sessions = Array.isArray(value.sessions) ? value.sessions.filter((row) => row !== null && typeof row === 'object') : [];
 					draft.stats = value.stats !== null && typeof value.stats === 'object' ? value.stats : null;
 					draft.version = typeof value.version === 'string' ? value.version : '';
-					draft.minVersion = typeof value.minVersion === 'string' ? value.minVersion : '4.0.2';
+					draft.minVersion = typeof value.minVersion === 'string' ? value.minVersion : '5.5.0';
+					draft.codename = typeof value.codename === 'string' ? value.codename : '';
 					draft.station = value.station !== null && typeof value.station === 'object' ? value.station : null;
 					draft.discovery = value.discovery !== null && typeof value.discovery === 'object' ? value.discovery : null;
 					draft.mobile = value.mobile !== null && typeof value.mobile === 'object' ? value.mobile : null;
